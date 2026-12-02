@@ -32,11 +32,12 @@ const mcp = createMcpSurface({
   serviceName: 'shelf',          // scopes shelf:read and shelf:write; also the MCP server's name
   resourceMetadataUrl: 'https://shelf.example.org/.well-known/oauth-protected-resource/mcp',
   maxRequestBodySize: 1024 * 1024, // the default
-  logger,                        // { error, warn }; console by default
+  logger,                        // { error, warn }; console by default; one that throws is ignored
 });
 
 // In the host's router:
 if (path === mcp.path) return mcp.handle(req, res);   // mcp.path is '/mcp'
+// handle serves any request it is given, so route only that exact path to it.
 // And on the server, so that Node doesn't answer `Expect: 100-continue` itself:
 server.on('checkContinue', route);
 ```
@@ -66,9 +67,8 @@ a `TypeError` naming every problem with the options, including an operation
 whose arguments can't be described (a custom scalar it doesn't know, a
 recursive input type).
 
-Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`),
-`DEFAULT_MAX_REQUEST_BODY_SIZE` (`1048576`), `SCALAR_WIRE_FORMS`,
-`TENANT_ARGUMENT` (`'tenant'`), `NOT_FOUND_MESSAGE`, and the types
+Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`), `SCALAR_WIRE_FORMS`,
+`TENANT_ARGUMENT` (`'tenant'`), and the types
 `McpSurfaceOptions`, `McpSurface`, `Runner`.
 
 ## Tools
@@ -95,7 +95,7 @@ Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`),
 | --- | --- |
 | Ran | the generated response as JSON; `null` for a null result that isn't an entity |
 | A declared error in the payload | `isError: true`, the whole generated response as JSON, so the error's `__typename`, `message` and fields are there |
-| A query for one record (a nullable entity) that found none | `isError: true`, `{"__typename":"NotFound","message":"Nothing in this tenant has that ID."}` |
+| A query for one record (a nullable entity) that found none | `isError: true`, `{"__typename":"NotFound","message":"Nothing was found in this tenant."}` |
 | Bad input, a role not allowed, an unexpected failure (from the runner) | `isError: true`, the runner's message (`Unexpected error.` for a failure, whose cause is logged) |
 | Arguments that don't fit the input schema | `isError: true`, the SDK's validation message |
 | A tenant problem (below) | `isError: true`, its message |
@@ -133,7 +133,6 @@ the connection is destroyed once the answer is written.
 | A malformed `Tenant-Id` | 400, JSON-RPC error body (code `-32602`) |
 | The token check throws (issuer keys unreachable) | 500, `Unexpected error.`; logged by jwt-tenant-auth's `logAuthenticateFailure` |
 | A stated `Content-Length` over the limit | 413, JSON-RPC error body |
-| A path other than `/mcp` | 404, empty |
 
 **The scope challenge.** A query needs `<svc>:read` and a mutation
 `<svc>:write`, granted by exactly that name. A tool call without it gets, before

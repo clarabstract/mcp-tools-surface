@@ -115,13 +115,6 @@ describe('the token check and the login challenge', () => {
     assert.ok(service.logs.some((l) => JSON.stringify(l).includes('keys exploded')));
   });
 
-  it('answers 404 for any path but /mcp, without asking for the body', async () => {
-    const token = await service.token();
-    const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': '10' }).replace('POST /mcp ', 'POST /mcpx '));
-    assert.equal(ex.status, 404);
-    assert.ok(ex.closed);
-  });
-
   it('opens no subscription stream on the 2026-07-28 revision: subscriptions/listen is refused at once', async () => {
     const token = await service.token();
     const meta = {

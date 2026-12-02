@@ -12,12 +12,11 @@ import {
   type CommandRunner,
   type Logger,
 } from 'graphql-command-runner';
-import { logAuthenticateFailure, type AuthenticateResult, type RequestHeaders, type TokenCheck } from 'jwt-tenant-auth';
-import { answerAndClose, closeConnectionAfterAnswer, headersOf, requestPath, sendContinueIfAsked, takeRequestInTurn } from 'node-http-refusal';
+import { callerOrRefusal, type RequestHeaders, type TokenCheck } from 'jwt-tenant-auth';
+import { answerAndClose, closeConnectionAfterAnswer, headersOf, readMaxRequestBodySize, sendContinueIfAsked, takeRequestInTurn } from 'node-http-refusal';
 import { defineTools, inputSchemaFor, TENANT_ARGUMENT, toolError, toolResultOf, type ToolDefinition, type ToolResult } from './tools.ts';
 
 export const MCP_PATH = '/mcp';
-export const DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024;
 
 /** What the surface uses of the command runner. */
 export type Runner = Pick<CommandRunner, 'schema' | 'operations' | 'execute'>;
@@ -38,6 +37,7 @@ export interface McpSurfaceOptions {
 
 export interface McpSurface {
   readonly path: '/mcp';
+  /** The request listener for `path`, for both `request` and `checkContinue`. It serves any request it is given: mount it at `path` exactly. */
   handle(req: IncomingMessage, res: ServerResponse): void | Promise<void>;
 }
 
@@ -93,8 +93,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   if (typeof resourceMetadataUrl !== 'string' || !URL.canParse(resourceMetadataUrl) || !/^https?:$/.test(new URL(resourceMetadataUrl).protocol)) {
     problems.push('resourceMetadataUrl must be an absolute http or https URL');
   }
-  const limit = options?.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE;
-  if (!Number.isSafeInteger(limit) || limit < 1) problems.push('maxRequestBodySize must be a whole number of bytes, at least 1');
+  const limit = readMaxRequestBodySize(options?.maxRequestBodySize, problems);
   if (problems.length) throw new TypeError(`The MCP surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
 
   const logger = neverThrowingLogger(options.logger ?? consoleLogger);
@@ -108,17 +107,9 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   async function resolveCaller(access: Access, tenant: unknown): Promise<Resolution> {
     if (tenant === undefined) return access.caller ? { caller: access.caller } : { refused: CHOOSE_TENANT };
     if (typeof tenant !== 'string') return { refused: `The ${TENANT_ARGUMENT} argument must be one of your tenants.` };
-    let result: AuthenticateResult;
-    try {
-      result = await tokenCheck.authenticateInTenant(access.headers, tenant);
-    } catch (error) {
-      logAuthenticateFailure(logger, error, { path: MCP_PATH });
-      return { failed: true };
-    }
-    if (result?.ok === true) return { caller: result.caller };
-    if (result?.ok === false && typeof result.message === 'string') return { refused: result.message };
-    logger.error('authenticateInTenant returned something that is neither a caller nor a refusal');
-    return { failed: true };
+    const result = await callerOrRefusal(() => tokenCheck.authenticateInTenant(access.headers, tenant), logger, { path: MCP_PATH });
+    if (result.ok) return { caller: result.caller };
+    return result.outcome === 'internal' ? { failed: true } : { refused: result.message };
   }
 
   /** One request's server: every tool, with the tenant argument when the caller has several tenants. */
@@ -198,38 +189,26 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   );
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (requestPath(req.url) !== MCP_PATH) {
-      refuse(req, res, 404, null);
-      return;
-    }
     const headers = headersOf(req);
-    let result: AuthenticateResult;
-    try {
-      result = await tokenCheck.authenticate(headers);
-    } catch (error) {
-      logAuthenticateFailure(logger, error, { method: req.method, path: MCP_PATH });
-      refuse(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
-      return;
-    }
+    const result = await callerOrRefusal(() => tokenCheck.authenticate(headers), logger, { method: req.method, path: MCP_PATH });
     let access: Access;
-    if (result?.ok === true && result.caller && Array.isArray(result.tenants)) {
+    if (result.ok) {
       access = { caller: result.caller, tenants: result.tenants, headers };
-    } else if (result?.ok === false && result.outcome === 'badInput' && Array.isArray(result.tenants)) {
+    } else if (result.outcome === 'badInput' && Array.isArray(result.tenants)) {
       // Several tenants and none chosen: a tool call's tenant argument can still choose one.
       access = { caller: undefined, tenants: result.tenants, headers };
-    } else if (result?.ok === false && result.outcome === 'unauthenticated' && typeof result.message === 'string') {
+    } else if (result.outcome === 'unauthenticated') {
       const challenge =
         req.headers.authorization === undefined
           ? loginChallenge
           : `Bearer error="invalid_token", error_description=${quoted(result.message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`;
       refuse(req, res, 401, { error: 'invalid_token', error_description: result.message }, { 'www-authenticate': challenge });
       return;
-    } else if (result?.ok === false && (result.outcome === 'badInput' || result.outcome === 'notAllowed') && typeof result.message === 'string') {
-      refuse(req, res, REFUSAL_STATUS[result.outcome], jsonRpcError(result.outcome, result.message));
+    } else if (result.outcome === 'internal') {
+      refuse(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
       return;
     } else {
-      logger.error('authenticate returned something that is neither a caller nor a refusal');
-      refuse(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
+      refuse(req, res, REFUSAL_STATUS[result.outcome], jsonRpcError(result.outcome, result.message));
       return;
     }
 
@@ -276,10 +255,9 @@ function jsonRpcError(outcome: 'badInput' | 'notAllowed' | 'internal', message: 
   return { jsonrpc: '2.0', id: null, error: { code: outcomeCode(outcome, 'jsonrpc'), message } };
 }
 
-/** Writes a short JSON answer (or an empty one), then destroys the connection once it is written: nothing more is read from it. */
-function refuse(req: IncomingMessage, res: ServerResponse, status: number, body: object | null, headers: Record<string, string> = {}): void {
-  if (body === null) answerAndClose(req, res, status, headers);
-  else answerAndClose(req, res, status, { 'content-type': 'application/json', ...headers }, JSON.stringify(body));
+/** Writes a short JSON answer, then destroys the connection once it is written: nothing more is read from it. */
+function refuse(req: IncomingMessage, res: ServerResponse, status: number, body: object, headers: Record<string, string> = {}): void {
+  answerAndClose(req, res, status, { 'content-type': 'application/json', ...headers }, JSON.stringify(body));
 }
 
 /**
