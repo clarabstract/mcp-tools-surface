@@ -13,7 +13,7 @@ import {
   type Logger,
 } from 'graphql-command-runner';
 import { callerOrRefusal, type RequestHeaders, type TokenCheck } from 'jwt-tenant-auth';
-import { answerAndClose, closeConnectionAfterAnswer, headersOf, readMaxRequestBodySize, sendContinueIfAsked, takeRequestInTurn } from 'node-http-refusal';
+import { DEFAULT_MAX_REQUEST_BODY_SIZE, admitRequest, closeConnectionAfterAnswer, headersOf, isBodySizeLimit, type Refusal } from 'node-http-refusal';
 import { defineTools, inputSchemaFor, TENANT_ARGUMENT, toolError, toolResultOf, type ToolDefinition, type ToolResult } from './tools.ts';
 
 export const MCP_PATH = '/mcp';
@@ -93,7 +93,8 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   if (typeof resourceMetadataUrl !== 'string' || !URL.canParse(resourceMetadataUrl) || !/^https?:$/.test(new URL(resourceMetadataUrl).protocol)) {
     problems.push('resourceMetadataUrl must be an absolute http or https URL');
   }
-  const limit = readMaxRequestBodySize(options?.maxRequestBodySize, problems);
+  const limit = options?.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE;
+  if (!isBodySizeLimit(limit)) problems.push('maxRequestBodySize must be a whole number of bytes, at least 1');
   if (problems.length) throw new TypeError(`The MCP surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
 
   const logger = neverThrowingLogger(options.logger ?? consoleLogger);
@@ -190,37 +191,36 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const headers = headersOf(req);
-    const result = await callerOrRefusal(() => tokenCheck.authenticate(headers), logger, { method: req.method, path: MCP_PATH });
-    let access: Access;
-    if (result.ok) {
-      access = { caller: result.caller, tenants: result.tenants, headers };
-    } else if (result.outcome === 'badInput' && Array.isArray(result.tenants)) {
-      // Several tenants and none chosen: a tool call's tenant argument can still choose one.
-      access = { caller: undefined, tenants: result.tenants, headers };
-    } else if (result.outcome === 'unauthenticated') {
-      const challenge =
-        req.headers.authorization === undefined
-          ? loginChallenge
-          : `Bearer error="invalid_token", error_description=${quoted(result.message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`;
-      refuse(req, res, 401, { error: 'invalid_token', error_description: result.message }, { 'www-authenticate': challenge });
-      return;
-    } else if (result.outcome === 'internal') {
-      refuse(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
-      return;
-    } else {
-      refuse(req, res, REFUSAL_STATUS[result.outcome], jsonRpcError(result.outcome, result.message));
-      return;
-    }
-
-    // A stated length over the limit is refused here, not by the adapter: before
-    // any 100 Continue, and with the connection closed after the answer.
-    const length = req.headers['content-length'];
-    if (length !== undefined && Number(length) > limit) {
-      refuse(req, res, 413, jsonRpcError('badInput', `The request body must not exceed ${limit} bytes.`));
-      return;
-    }
-    // Every check the headers allow has passed: a caller that asked before sending its body may send it now.
-    sendContinueIfAsked(req, res);
+    let access!: Access;
+    // The token check, then a stated length over the limit (refused here, not by the adapter: before any
+    // 100 Continue, and with the connection closed after the answer), then 100 Continue if asked for. The body is
+    // left for the adapter to read.
+    const admitted = await admitRequest(req, res, {
+      body: 'leave',
+      async check() {
+        const result = await callerOrRefusal(() => tokenCheck.authenticate(headers), logger, { method: req.method, path: MCP_PATH });
+        if (result.ok) {
+          access = { caller: result.caller, tenants: result.tenants, headers };
+        } else if (result.outcome === 'badInput' && Array.isArray(result.tenants)) {
+          // Several tenants and none chosen: a tool call's tenant argument can still choose one.
+          access = { caller: undefined, tenants: result.tenants, headers };
+        } else if (result.outcome === 'unauthenticated') {
+          const challenge =
+            req.headers.authorization === undefined
+              ? loginChallenge
+              : `Bearer error="invalid_token", error_description=${quoted(result.message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`;
+          return refusal(401, { error: 'invalid_token', error_description: result.message }, { 'www-authenticate': challenge });
+        } else if (result.outcome === 'internal') {
+          return refusal(500, jsonRpcError('internal', MASKED_MESSAGE));
+        } else {
+          return refusal(REFUSAL_STATUS[result.outcome], jsonRpcError(result.outcome, result.message));
+        }
+        return undefined;
+      },
+      maxBodySize: limit,
+      tooLarge: () => refusal(413, jsonRpcError('badInput', `The request body must not exceed ${limit} bytes.`)),
+    });
+    if (!admitted) return;
 
     const authInfo: AuthInfo = {
       token: '',
@@ -235,7 +235,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   return {
     path: MCP_PATH,
     handle(req, res) {
-      return takeRequestInTurn(req, res, () => serve(req, res));
+      return serve(req, res);
     },
   };
 }
@@ -255,9 +255,9 @@ function jsonRpcError(outcome: 'badInput' | 'notAllowed' | 'internal', message: 
   return { jsonrpc: '2.0', id: null, error: { code: outcomeCode(outcome, 'jsonrpc'), message } };
 }
 
-/** Writes a short JSON answer, then destroys the connection once it is written: nothing more is read from it. */
-function refuse(req: IncomingMessage, res: ServerResponse, status: number, body: object, headers: Record<string, string> = {}): void {
-  answerAndClose(req, res, status, { 'content-type': 'application/json', ...headers }, JSON.stringify(body));
+/** A short JSON answer that refuses a request: once it is written the connection is closed, so nothing more is read from it. */
+function refusal(status: number, body: object, headers: Record<string, string> = {}): Refusal {
+  return { status, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) };
 }
 
 /**
