@@ -1,15 +1,14 @@
+import type { ExecutionResult, GraphQLSchema } from 'graphql';
 import {
-  getDirectiveValues,
-  getNullableType,
-  isListType,
-  isObjectType,
-  isUnionType,
-  type GraphQLObjectType,
-  type GraphQLOutputType,
-  type GraphQLSchema,
-  type ExecutionResult,
-} from 'graphql';
-import { MASKED_MESSAGE, NOT_FOUND_TYPENAME, outcomeOf, type OperationInfo } from 'graphql-command-runner';
+  MASKED_MESSAGE,
+  NOT_FOUND_MESSAGE,
+  NOT_FOUND_TYPENAME,
+  outcomeOf,
+  responseShape,
+  withLinksAsIds,
+  type OperationInfo,
+  type ResponseShape,
+} from 'graphql-command-runner';
 import { describeArguments, type JsonSchema } from 'graphql-input-json-schema';
 
 /** What a tool call answers: the MCP `CallToolResult` this surface builds. */
@@ -27,6 +26,8 @@ export interface ToolDefinition {
   /** The operation's arguments as JSON Schema, without the tenant argument. */
   readonly inputSchema: JsonSchema;
   readonly annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean };
+  /** The shape of the operation's generated response, which a result is sent in. */
+  readonly shape: ResponseShape;
 }
 
 /**
@@ -75,6 +76,7 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
         // A read can always be repeated; a mutation only when the schema says so.
         idempotentHint: reads || operation.idempotent,
       },
+      shape: responseShape(schema, operation.responseDocument),
     });
   }
   if (problems.length) throw new TypeError(`The MCP surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
@@ -104,54 +106,6 @@ export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[])
   };
 }
 
-const ENTITY_PATH = /^entities\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-/** An entity is an object type with `@spec(path: "entities.<entity>")`, the rule the runner's generated responses follow. */
-function isEntityType(schema: GraphQLSchema, type: GraphQLObjectType): boolean {
-  const spec = schema.getDirective('spec');
-  if (!spec || !type.astNode) return false;
-  try {
-    const path = (getDirectiveValues(spec, type.astNode) as { path?: unknown } | undefined)?.path;
-    return typeof path === 'string' && ENTITY_PATH.test(path);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Turns each link in a generated response (an entity inside another entity,
- * selected as `{ id }`) into the linked entity's bare ID, and a list of links
- * into a list of IDs. Everything else is kept as it is.
- */
-export function withBareLinks(schema: GraphQLSchema, value: unknown, type: GraphQLOutputType, insideEntity = false): unknown {
-  if (value === null || value === undefined) return value;
-  const t = getNullableType(type) as GraphQLOutputType;
-  if (isListType(t)) {
-    return Array.isArray(value) ? value.map((item) => withBareLinks(schema, item, t.ofType as GraphQLOutputType, insideEntity)) : value;
-  }
-  if (typeof value !== 'object') return value;
-  let object: GraphQLObjectType | undefined;
-  if (isObjectType(t)) object = t;
-  else if (isUnionType(t)) {
-    // Declared errors: the runner selects each member in full, outside any entity.
-    const typename = (value as { __typename?: unknown }).__typename;
-    object = t.getTypes().find((member) => member.name === typename);
-    insideEntity = false;
-  }
-  if (!object) return value;
-  const entity = isEntityType(schema, object);
-  if (entity && insideEntity) return (value as { id?: unknown }).id;
-  const fields = object.getFields();
-  const out: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value)) {
-    const field = fields[key];
-    out[key] = field ? withBareLinks(schema, inner, field.type, insideEntity || entity) : inner;
-  }
-  return out;
-}
-
-export const NOT_FOUND_MESSAGE = 'Nothing in this tenant has that ID.';
-
 function text(value: string, isError: boolean): ToolResult {
   return isError ? { content: [{ type: 'text', text: value }], isError: true } : { content: [{ type: 'text', text: value }] };
 }
@@ -163,13 +117,15 @@ export function toolError(message: string): ToolResult {
 
 /**
  * The tool result for what the runner returned for one operation's generated
- * response document: the response as JSON text; a declared error as a tool
+ * response document: the response as JSON text, each link as the linked
+ * entity's bare ID; a declared error as a tool
  * error holding the whole response, so its type name and fields are there; a
  * query for one record that found none as a tool error holding the
  * framework's NotFound; any other error as a tool error with its message.
  */
-export function toolResultOf(schema: GraphQLSchema, operation: OperationInfo, result: ExecutionResult): ToolResult {
-  const outcome = outcomeOf(result, operation.name);
+export function toolResultOf(tool: ToolDefinition, result: ExecutionResult): ToolResult {
+  const { operation } = tool;
+  const outcome = outcomeOf(result, operation);
   const first = result.errors?.[0];
   if (first) return toolError(first.message || MASKED_MESSAGE);
   const data = result.data as Record<string, unknown> | null | undefined;
@@ -178,7 +134,5 @@ export function toolResultOf(schema: GraphQLSchema, operation: OperationInfo, re
   if (outcome === 'notFound' && value === null) {
     return toolError(JSON.stringify({ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }));
   }
-  const root = operation.kind === 'query' ? schema.getQueryType() : schema.getMutationType();
-  const field = root!.getFields()[operation.name]!;
-  return text(JSON.stringify(withBareLinks(schema, value, field.type)), outcome !== undefined);
+  return text(JSON.stringify(withLinksAsIds(tool.shape, value)), outcome !== undefined);
 }

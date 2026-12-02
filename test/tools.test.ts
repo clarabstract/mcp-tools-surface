@@ -24,7 +24,7 @@ for (const mode of ['legacy', 'modern'] as const) {
       const byName = new Map(tools.map((t) => [t.name, t]));
       assert.deepEqual(
         [...byName.keys()].sort(),
-        ['addItem', 'addItemThenThrow', 'addShelf', 'adminReport', 'item', 'items', 'markSeen', 'removeItem', 'whoami'],
+        ['addItem', 'addItemThenThrow', 'addShelf', 'adminReport', 'item', 'items', 'markSeen', 'noTags', 'removeItem', 'whoami'],
       );
       assert.equal(byName.get('items')!.description, 'Every item in the household.');
       assert.deepEqual(byName.get('items')!.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true });
@@ -112,6 +112,13 @@ for (const mode of ['legacy', 'modern'] as const) {
       const result = await client.callTool({ name: 'item', arguments: { id: newWireId() } });
       assert.equal(result.isError, true);
       assert.equal((parsed(result) as { __typename: string }).__typename, 'NotFound');
+    });
+
+    it('answers a null result that is not an entity as a successful null, not as not found', async () => {
+      const client = await clientFor(await service.token());
+      const result = await client.callTool({ name: 'noTags', arguments: {} });
+      assert.equal(result.isError, undefined, textOf(result));
+      assert.equal(parsed(result), null);
     });
 
     it('refuses malformed values and unknown arguments as tool errors, before anything runs', async () => {

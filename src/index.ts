@@ -6,4 +6,5 @@ export {
   type McpSurfaceOptions,
   type Runner,
 } from './create-mcp-surface.ts';
-export { SCALAR_WIRE_FORMS, TENANT_ARGUMENT, NOT_FOUND_MESSAGE } from './tools.ts';
+export { SCALAR_WIRE_FORMS, TENANT_ARGUMENT } from './tools.ts';
+export { NOT_FOUND_MESSAGE } from 'graphql-command-runner';

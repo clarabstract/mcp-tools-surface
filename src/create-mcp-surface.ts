@@ -2,9 +2,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isSchema, type GraphQLSchema } from 'graphql';
 import { createMcpHandler, fromJsonSchema, McpServer, type AuthInfo, type ScopeChallenge } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
-import { MASKED_MESSAGE, outcomeCode, type Caller, type CommandRunner, type Logger } from 'graphql-command-runner';
-import { closeConnectionAfterAnswer, logAuthenticateFailure, takeRequestInTurn } from 'graphql-surface';
-import type { AuthenticateResult, RequestHeaders, TokenCheck } from 'jwt-tenant-auth';
+import {
+  MASKED_MESSAGE,
+  consoleLogger,
+  errorDetails,
+  neverThrowingLogger,
+  outcomeCode,
+  type Caller,
+  type CommandRunner,
+  type Logger,
+} from 'graphql-command-runner';
+import { logAuthenticateFailure, type AuthenticateResult, type RequestHeaders, type TokenCheck } from 'jwt-tenant-auth';
+import { answerAndClose, closeConnectionAfterAnswer, headersOf, requestPath, sendContinueIfAsked, takeRequestInTurn } from 'node-http-refusal';
 import { defineTools, inputSchemaFor, TENANT_ARGUMENT, toolError, toolResultOf, type ToolDefinition, type ToolResult } from './tools.ts';
 
 export const MCP_PATH = '/mcp';
@@ -49,40 +58,6 @@ const ACCESS = 'mcp-tools-surface/access';
 const CHOOSE_TENANT =
   'The token lists several tenants and marks none as the default; name one in the tenant argument or the Tenant-Id header.';
 
-const consoleLogger: Logger = {
-  error: (message, details) => console.error(message, details ?? ''),
-  warn: (message, details) => console.warn(message, details ?? ''),
-};
-
-function neverThrows(logger: Logger): Logger {
-  const call = (write: Logger['error'], message: string, details?: Record<string, unknown>) => {
-    try {
-      write.call(logger, message, details);
-    } catch {
-      // Nothing better to do with a log line that can't be written.
-    }
-  };
-  return { error: (m, d) => call(logger.error, m, d), warn: (m, d) => call(logger.warn, m, d) };
-}
-
-function errorDetails(error: unknown): Record<string, unknown> {
-  if (!(error instanceof Error)) return { error: String(error) };
-  const out: Record<string, unknown> = { name: error.name, message: error.message, stack: error.stack };
-  if (error.cause !== undefined) out['cause'] = errorDetails(error.cause);
-  return out;
-}
-
-/** A Node request's headers as the token check reads them: by name, any case. */
-function headersOf(req: IncomingMessage): RequestHeaders {
-  return {
-    get(name: string) {
-      const value = req.headers[name.toLowerCase()];
-      if (value === undefined) return null;
-      return Array.isArray(value) ? value.join(', ') : value;
-    },
-  };
-}
-
 /** An HTTP quoted-string (RFC 9110), for a challenge parameter. */
 function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, '\\$&').replace(/[^\x20-\x7e]/g, ' ')}"`;
@@ -95,7 +70,6 @@ class CallerWentAway extends Error {
   override name = 'CallerWentAway';
 }
 
-const EXPECTS_CONTINUE = /(?:^|\W)100-continue(?:$|\W)/i;
 const REFUSAL_STATUS = { badInput: 400, notAllowed: 403 } as const;
 
 /**
@@ -123,7 +97,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   if (!Number.isSafeInteger(limit) || limit < 1) problems.push('maxRequestBodySize must be a whole number of bytes, at least 1');
   if (problems.length) throw new TypeError(`The MCP surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
 
-  const logger = neverThrows(options.logger ?? consoleLogger);
+  const logger = neverThrowingLogger(options.logger ?? consoleLogger);
   const schema: GraphQLSchema = runner.schema;
   const tools = defineTools(schema, runner.operations, serviceName);
   const scopes = [`${serviceName}:read`, `${serviceName}:write`];
@@ -192,7 +166,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
       operationName: tool.operation.name,
       caller: resolution.caller,
     });
-    return toolResultOf(schema, tool.operation, result);
+    return toolResultOf(tool, result);
   }
 
   // The SDK's own body bound stays at its default: the Node adapter below has
@@ -224,10 +198,8 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   );
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = req.url ?? '/';
-    const query = url.indexOf('?');
-    if ((query === -1 ? url : url.slice(0, query)) !== MCP_PATH) {
-      answerAndClose(req, res, 404, null);
+    if (requestPath(req.url) !== MCP_PATH) {
+      refuse(req, res, 404, null);
       return;
     }
     const headers = headersOf(req);
@@ -236,7 +208,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
       result = await tokenCheck.authenticate(headers);
     } catch (error) {
       logAuthenticateFailure(logger, error, { method: req.method, path: MCP_PATH });
-      answerAndClose(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
+      refuse(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
       return;
     }
     let access: Access;
@@ -250,14 +222,14 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
         req.headers.authorization === undefined
           ? loginChallenge
           : `Bearer error="invalid_token", error_description=${quoted(result.message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`;
-      answerAndClose(req, res, 401, { error: 'invalid_token', error_description: result.message }, { 'www-authenticate': challenge });
+      refuse(req, res, 401, { error: 'invalid_token', error_description: result.message }, { 'www-authenticate': challenge });
       return;
     } else if (result?.ok === false && (result.outcome === 'badInput' || result.outcome === 'notAllowed') && typeof result.message === 'string') {
-      answerAndClose(req, res, REFUSAL_STATUS[result.outcome], jsonRpcError(result.outcome, result.message));
+      refuse(req, res, REFUSAL_STATUS[result.outcome], jsonRpcError(result.outcome, result.message));
       return;
     } else {
       logger.error('authenticate returned something that is neither a caller nor a refusal');
-      answerAndClose(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
+      refuse(req, res, 500, jsonRpcError('internal', MASKED_MESSAGE));
       return;
     }
 
@@ -265,11 +237,11 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
     // any 100 Continue, and with the connection closed after the answer.
     const length = req.headers['content-length'];
     if (length !== undefined && Number(length) > limit) {
-      answerAndClose(req, res, 413, jsonRpcError('badInput', `The request body must not exceed ${limit} bytes.`));
+      refuse(req, res, 413, jsonRpcError('badInput', `The request body must not exceed ${limit} bytes.`));
       return;
     }
     // Every check the headers allow has passed: a caller that asked before sending its body may send it now.
-    if (req.httpVersion === '1.1' && EXPECTS_CONTINUE.test(req.headers.expect ?? '') && !res.headersSent) res.writeContinue();
+    sendContinueIfAsked(req, res);
 
     const authInfo: AuthInfo = {
       token: '',
@@ -304,21 +276,10 @@ function jsonRpcError(outcome: 'badInput' | 'notAllowed' | 'internal', message: 
   return { jsonrpc: '2.0', id: null, error: { code: outcomeCode(outcome, 'jsonrpc'), message } };
 }
 
-/** Writes a short JSON answer, then destroys the connection once it is written: nothing more is read from it. */
-function answerAndClose(req: IncomingMessage, res: ServerResponse, status: number, body: object | null, headers: Record<string, string> = {}): void {
-  closeConnectionAfterAnswer(req, res);
-  if (res.headersSent || res.writableEnded) {
-    res.destroy();
-    return;
-  }
-  const text = body === null ? '' : JSON.stringify(body);
-  res.writeHead(status, {
-    ...(body === null ? {} : { 'content-type': 'application/json' }),
-    ...headers,
-    'content-length': String(Buffer.byteLength(text)),
-    connection: 'close',
-  });
-  res.end(req.method === 'HEAD' ? undefined : text);
+/** Writes a short JSON answer (or an empty one), then destroys the connection once it is written: nothing more is read from it. */
+function refuse(req: IncomingMessage, res: ServerResponse, status: number, body: object | null, headers: Record<string, string> = {}): void {
+  if (body === null) answerAndClose(req, res, status, headers);
+  else answerAndClose(req, res, status, { 'content-type': 'application/json', ...headers }, JSON.stringify(body));
 }
 
 /**

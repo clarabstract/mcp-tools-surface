@@ -89,13 +89,13 @@ Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`),
 - **Result:** one text block holding the generated response as JSON: the
   fields the runner's one rule picks, with each link (an entity inside
   another entity) as the linked entity's bare ID, and a list of links as a
-  list of IDs.
+  list of IDs (the runner's `withLinksAsIds`).
 
 | Outcome | Tool result |
 | --- | --- |
-| Ran | the generated response as JSON |
+| Ran | the generated response as JSON; `null` for a null result that isn't an entity |
 | A declared error in the payload | `isError: true`, the whole generated response as JSON, so the error's `__typename`, `message` and fields are there |
-| A query for one record that found none | `isError: true`, `{"__typename":"NotFound","message":"Nothing in this tenant has that ID."}` |
+| A query for one record (a nullable entity) that found none | `isError: true`, `{"__typename":"NotFound","message":"Nothing in this tenant has that ID."}` |
 | Bad input, a role not allowed, an unexpected failure (from the runner) | `isError: true`, the runner's message (`Unexpected error.` for a failure, whose cause is logged) |
 | Arguments that don't fit the input schema | `isError: true`, the SDK's validation message |
 | A tenant problem (below) | `isError: true`, its message |
@@ -131,7 +131,7 @@ the connection is destroyed once the answer is written.
 | A token that isn't valid (forged, expired, another audience or issuer, no user) | 401, `WWW-Authenticate: Bearer error="invalid_token", error_description="…", resource_metadata="<url>", scope="…"`, same body |
 | A token listing no tenant, or a default it doesn't list, or a `Tenant-Id` it doesn't list | 403, JSON-RPC error body (`id: null`, code `-32003`) |
 | A malformed `Tenant-Id` | 400, JSON-RPC error body (code `-32602`) |
-| The token check throws (issuer keys unreachable) | 500, `Unexpected error.`; logged as graphql-surface's `logAuthenticateFailure` does |
+| The token check throws (issuer keys unreachable) | 500, `Unexpected error.`; logged by jwt-tenant-auth's `logAuthenticateFailure` |
 | A stated `Content-Length` over the limit | 413, JSON-RPC error body |
 | A path other than `/mcp` | 404, empty |
 
@@ -171,7 +171,7 @@ Handling"), with RFC 6750 section 3
   only once the token check and the stated length have passed. This needs the
   server's `checkContinue` event routed to `handle`.
 - **Pipelining:** requests on one connection are handled in turn with
-  graphql-surface's `takeRequestInTurn`, so nothing pipelined behind a
+  node-http-refusal's `takeRequestInTurn`, so nothing pipelined behind a
   refusal runs.
 - **How long a body may take** is the host's `requestTimeout`.
 

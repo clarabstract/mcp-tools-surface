@@ -56,6 +56,9 @@ type Query {
 
   """Only admins may call it."""
   adminReport: String @allow(roles: [ADMIN])
+
+  """A list that may be null, and is: a success carrying null, never not found."""
+  noTags: [String!] @allow(roles: [MEMBER, ADMIN])
 }
 
 type Mutation {
