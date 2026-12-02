@@ -1,0 +1,96 @@
+"""
+Keeps a household's books and films on shelves. A test service for the MCP surface.
+"""
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+enum Role {
+  MEMBER
+  ADMIN
+}
+
+enum Kind {
+  BOOK
+  FILM
+}
+
+type Shelf @spec(path: "entities.shelf") {
+  id: ID!
+  name: String!
+}
+
+type Item @spec(path: "entities.item") {
+  id: ID!
+  title: String!
+  kind: Kind!
+  """The shelf it sits on, if any."""
+  shelf: Shelf
+  addedOn: Date!
+  price: Decimal
+}
+
+type Caller {
+  tenantId: String!
+  userId: String!
+  roles: String!
+}
+
+input NewItem {
+  title: String!
+  kind: Kind!
+  addedOn: Date!
+  price: Decimal
+}
+
+type Query {
+  """Every item in the household."""
+  items: [Item!]! @allow(roles: [MEMBER, ADMIN])
+
+  """One item, or nothing when no item in the household has that ID."""
+  item(id: ID!): Item @allow(roles: [MEMBER, ADMIN])
+
+  """Who the database sees as the caller."""
+  whoami: Caller! @allow(roles: [MEMBER, ADMIN])
+
+  """Only admins may call it."""
+  adminReport: String @allow(roles: [ADMIN])
+}
+
+type Mutation {
+  """Adds a shelf."""
+  addShelf(name: String!): Shelf! @effect(kind: WRITE) @allow(roles: [MEMBER])
+
+  """Adds an item, on a shelf if one is named. Refused if the household already has an item with that title."""
+  addItem(item: NewItem!, shelfId: ID): AddItemPayload! @effect(kind: WRITE) @allow(roles: [MEMBER])
+
+  """Removes an item."""
+  removeItem(id: ID!): RemoveItemPayload! @effect(kind: DESTRUCTIVE) @allow(roles: [MEMBER])
+
+  """Marks an item seen. Repeating it changes nothing further."""
+  markSeen(id: ID!): RemoveItemPayload! @effect(kind: WRITE, idempotent: true) @allow(roles: [MEMBER])
+
+  """Adds an item, then fails with a detail that must not reach the caller."""
+  addItemThenThrow(title: String!): AddItemPayload! @effect(kind: WRITE) @allow(roles: [MEMBER])
+}
+
+type AddItemPayload {
+  item: Item
+  errors: [AddItemError!]!
+}
+
+union AddItemError = TitleTaken
+
+"""The household already has an item with exactly this title."""
+type TitleTaken implements Error {
+  message: String!
+  item: Item!
+}
+
+type RemoveItemPayload {
+  id: ID
+  errors: [RemoveItemError!]!
+}
+
+union RemoveItemError = NotFound

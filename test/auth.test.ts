@@ -1,0 +1,260 @@
+// The token check, the login and scope challenges, and the body limit, over
+// raw sockets and through the SDK's own client.
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { newWireId } from 'graphql-command-runner';
+import { METADATA_URL, READ, WRITE, parsed, startService, tenantA, type TestService } from './support/service.ts';
+import { postHead, rawRequest } from './support/raw.ts';
+import { ROLES } from './support/cluster.ts';
+
+const LIST = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+const LOGIN_CHALLENGE = `Bearer resource_metadata="${METADATA_URL}", scope="${READ} ${WRITE}"`;
+
+describe('the token check and the login challenge', () => {
+  let service: TestService;
+  before(async () => {
+    service = await startService('auth');
+  });
+  after(async () => {
+    await service.close();
+  });
+
+  it('answers a request without a token with a 401 whose challenge points at the login discovery document', async () => {
+    const res = await fetch(service.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: LIST });
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get('www-authenticate'), LOGIN_CHALLENGE);
+    assert.equal(res.headers.get('connection'), 'close');
+    assert.deepEqual(await res.json(), { error: 'invalid_token', error_description: 'A bearer token is required in the Authorization header.' });
+  });
+
+  it('answers 401 the same way whatever the request names: any method, path query or tool', async () => {
+    for (const method of ['GET', 'DELETE', 'PUT', 'OPTIONS']) {
+      const res = await fetch(service.url, { method });
+      assert.equal(res.status, 401, method);
+      assert.equal(res.headers.get('www-authenticate'), LOGIN_CHALLENGE);
+    }
+    const call = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'no-such-tool', arguments: {} } });
+    const res = await fetch(`${service.url}?x=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: call });
+    assert.equal(res.status, 401);
+  });
+
+  it('refuses an invalid, expired, foreign or userless token with an invalid_token challenge', async () => {
+    const other = await service.issuer.issueToken({ audience: 'https://elsewhere.example.test/mcp', userId: newWireId(), tenants: { [tenantA]: ['MEMBER'] } });
+    const expired = await service.issuer.signToken({
+      iss: service.issuer.issuer,
+      aud: 'https://shelf.example.test/mcp',
+      exp: Math.floor(Date.now() / 1000) - 5,
+      [`${service.issuer.namespace}user_id`]: newWireId(),
+      [`${service.issuer.namespace}tenants`]: { [tenantA]: ['MEMBER'] },
+    });
+    const userless = await service.token({ claims: { [`${service.issuer.namespace}user_id`]: undefined } });
+    for (const token of ['junk', other, expired, userless]) {
+      const res = await fetch(service.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: LIST });
+      assert.equal(res.status, 401);
+      const challenge = res.headers.get('www-authenticate')!;
+      assert.match(challenge, /^Bearer error="invalid_token", error_description="[^"]+", resource_metadata="https:\/\/shelf\.example\.test\/\.well-known\/oauth-protected-resource\/mcp", scope="shelf:read shelf:write"$/);
+    }
+  });
+
+  it('refuses a token that lists no tenant, a tenant header it does not list, and a malformed one, before any body', async () => {
+    const noTenant = await service.token({ tenants: {}, defaultTenant: undefined });
+    const valid = await service.token();
+    for (const [token, extra, status] of [
+      [noTenant, {}, 403],
+      [valid, { 'tenant-id': newWireId() }, 403],
+      [valid, { 'tenant-id': 'junk' }, 400],
+    ] as const) {
+      const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': '100000', ...extra }));
+      assert.equal(ex.status, status);
+      assert.ok(ex.closed, 'the connection is closed');
+      const body = JSON.parse(ex.body) as { jsonrpc: string; id: null; error: { code: number; message: string } };
+      assert.equal(body.jsonrpc, '2.0');
+      assert.equal(body.id, null);
+      assert.equal(body.error.code, status === 400 ? -32602 : -32003);
+    }
+  });
+
+  it('answers a refusal at once, reads none of the body, and closes the connection', async () => {
+    const started = Date.now();
+    const ex = await rawRequest(service.port, postHead({ 'content-length': '1000000' }), [], 2000);
+    assert.equal(ex.status, 401);
+    assert.ok(ex.closed);
+    assert.ok(Date.now() - started < 1500, 'answered without waiting for the body');
+  });
+
+  it('sends no 100 Continue to a caller without a valid token', async () => {
+    const ex = await rawRequest(service.port, postHead({ 'content-length': '50', expect: '100-continue' }));
+    assert.equal(ex.continued, false);
+    assert.equal(ex.status, 401);
+    assert.ok(ex.closed);
+  });
+
+  it('sends 100 Continue to a caller with a valid token, then serves the body', async () => {
+    const token = await service.token();
+    const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': String(LIST.length), expect: '100-continue' }), [LIST]);
+    assert.equal(ex.continued, true);
+    assert.equal(ex.status, 200);
+  });
+
+  it('answers 500 with a masked body, and logs, when the token check fails', async () => {
+    const failing = await service.serve({
+      tokenCheck: {
+        authenticate: async () => {
+          throw new Error('keys exploded');
+        },
+        authenticateInTenant: async () => {
+          throw new Error('keys exploded');
+        },
+      },
+    });
+    const res = await fetch(failing.url, { method: 'POST', headers: { authorization: 'Bearer x.y.z' }, body: LIST });
+    assert.equal(res.status, 500);
+    const text = await res.text();
+    assert.ok(!text.includes('exploded'));
+    assert.match(text, /Unexpected error\./);
+    assert.ok(service.logs.some((l) => JSON.stringify(l).includes('keys exploded')));
+  });
+
+  it('answers 404 for any path but /mcp, without asking for the body', async () => {
+    const token = await service.token();
+    const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': '10' }).replace('POST /mcp ', 'POST /mcpx '));
+    assert.equal(ex.status, 404);
+    assert.ok(ex.closed);
+  });
+
+  it('opens no subscription stream on the 2026-07-28 revision: subscriptions/listen is refused at once', async () => {
+    const token = await service.token();
+    const meta = {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientInfo': { name: 'raw', version: '1' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    };
+    const res = await fetch(service.url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(3000),
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'subscriptions/listen',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'subscriptions/listen', params: { _meta: meta, notifications: { toolsListChanged: true } } }),
+    });
+    const body = (await res.json()) as { error?: { code: number; message: string } };
+    assert.deepEqual(body.error, { code: -32603, message: 'Subscription limit reached' });
+  });
+
+  it('keeps no session: GET for a server stream is refused', async () => {
+    const token = await service.token();
+    const res = await fetch(service.url, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' } });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get('mcp-session-id'), null);
+  });
+});
+
+for (const mode of ['legacy', 'modern'] as const) {
+  describe(`the scope challenge (${mode})`, () => {
+    let service: TestService;
+    before(async () => {
+      service = await startService(`scope_${mode}`);
+    });
+    after(async () => {
+      await service.close();
+    });
+
+    /** A client whose fetch keeps every response it sees. */
+    async function recordingClient(scopes: string[]) {
+      const seen: Response[] = [];
+      const record: typeof fetch = async (input, init) => {
+        const res = await fetch(input, init);
+        seen.push(res.clone());
+        return res;
+      };
+      const client = await service.client(await service.token({ scopes }), { mode, fetch: record });
+      return { client, seen };
+    }
+
+    it("challenges a mutation called without the write scope with a 403 naming it, and changes nothing", async () => {
+      const { client, seen } = await recordingClient([READ]);
+      // Listing tools and running a query need only the read scope.
+      await client.listTools();
+      assert.ok(Array.isArray(parsed(await client.callTool({ name: 'items', arguments: {} }))));
+      await assert.rejects(client.callTool({ name: 'addShelf', arguments: { name: `Never ${mode}` } }));
+      const challenged = seen.find((r) => r.status === 403)!;
+      assert.ok(challenged, 'a 403 came back');
+      assert.equal(
+        challenged.headers.get('www-authenticate'),
+        `Bearer error="insufficient_scope", error_description="This tool needs the ${WRITE} scope.", scope="${WRITE}", resource_metadata="${METADATA_URL}"`,
+      );
+      const superuser = service.db.connect(ROLES.superuser);
+      const [row] = await superuser`select count(*)::int n from shelf where name = ${`Never ${mode}`}`;
+      assert.equal(row!.n, 0);
+    });
+
+    it('challenges a query called without the read scope, whatever the roles, and counts a scope only by its exact name', async () => {
+      for (const scopes of [[WRITE], ['Shelf:Read', 'shelf:read:all']]) {
+        const { client, seen } = await recordingClient(scopes);
+        await assert.rejects(client.callTool({ name: 'whoami', arguments: {} }));
+        assert.match(seen.find((r) => r.status === 403)!.headers.get('www-authenticate')!, new RegExp(`scope="${READ}"`));
+      }
+    });
+
+    it('challenges a call for a caller in several tenants with no default once the tenant argument picks the caller', async () => {
+      const other = newWireId();
+      const seen: Response[] = [];
+      const record: typeof fetch = async (input, init) => {
+        const res = await fetch(input, init);
+        seen.push(res.clone());
+        return res;
+      };
+      const token = await service.token({ tenants: { [tenantA]: ['MEMBER'], [other]: ['MEMBER'] }, defaultTenant: undefined, scopes: [READ] });
+      const client = await service.client(token, { mode, fetch: record });
+      await assert.rejects(client.callTool({ name: 'addShelf', arguments: { name: 'x', tenant: other } }));
+      assert.ok(seen.some((r) => r.status === 403));
+    });
+  });
+}
+
+describe('the body limit', () => {
+  let service: TestService;
+  let small: { port: number; url: string };
+  let token: string;
+  before(async () => {
+    service = await startService('limits');
+    small = await service.serve({ maxRequestBodySize: 1024 });
+    token = await service.token();
+  });
+  after(async () => {
+    await service.close();
+  });
+
+  it('refuses a stated length over the limit from the headers, with no 100 Continue, and closes', async () => {
+    const ex = await rawRequest(small.port, postHead({ authorization: `Bearer ${token}`, 'content-length': '1025', expect: '100-continue' }));
+    assert.equal(ex.continued, false);
+    assert.equal(ex.status, 413);
+    assert.ok(ex.closed);
+  });
+
+  it('refuses a chunked body once it passes the limit, and closes the connection', async () => {
+    const chunk = (text: string) => `${Buffer.byteLength(text).toString(16)}\r\n${text}\r\n`;
+    const ex = await rawRequest(
+      small.port,
+      postHead({ authorization: `Bearer ${token}`, 'transfer-encoding': 'chunked' }),
+      [chunk(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"x":"${'a'.repeat(700)}`), chunk('a'.repeat(700)), chunk('a'.repeat(700))],
+      1500,
+    );
+    assert.ok(ex.closed, 'the connection is closed');
+    assert.equal(ex.status, 413);
+  });
+
+  it('serves a body within the limit', async () => {
+    const res = await fetch(small.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: LIST });
+    assert.equal(res.status, 200);
+  });
+
+  it('is 1 MiB by default', async () => {
+    const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': String(1024 * 1024 + 1) }));
+    assert.equal(ex.status, 413);
+  });
+});
