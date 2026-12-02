@@ -257,4 +257,44 @@ describe('the body limit', () => {
     const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': String(1024 * 1024 + 1) }));
     assert.equal(ex.status, 413);
   });
+
+  it('does not log a caller that goes away before sending its whole body as a service error', async () => {
+    const before = service.logs.length;
+    await rawRequest(small.port, postHead({ authorization: `Bearer ${token}`, 'content-length': '500' }), ['{"jsonrpc":"2.0",'], 50);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(service.logs.slice(before).filter((l) => l.level === 'error'), []);
+  });
+});
+
+describe('batches', () => {
+  let service: TestService;
+  before(async () => {
+    service = await startService('batches');
+  });
+  after(async () => {
+    await service.close();
+  });
+
+  const call = (id: number, name: string) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'addShelf', arguments: { name } } });
+
+  it('refuses a JSON array of messages as bad input, in either era, and runs none of them', async () => {
+    const token = await service.token();
+    for (const [era, headers] of [
+      ['legacy', {}],
+      ['modern', { 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call' }],
+    ] as const) {
+      const res = await fetch(service.url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+        body: JSON.stringify([call(1, `Batch ${era} 1`), call(2, `Batch ${era} 2`)]),
+      });
+      assert.equal(res.status, 400, era);
+      const body = (await res.json()) as { id: null; error: { code: number; message: string } };
+      assert.equal(body.error.code, -32602);
+      assert.match(body.error.message, /one JSON-RPC message per request/);
+    }
+    const superuser = service.db.connect(ROLES.superuser);
+    const [row] = await superuser`select count(*)::int n from shelf where name like 'Batch %'`;
+    assert.equal(row!.n, 0);
+  });
 });

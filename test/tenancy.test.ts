@@ -26,8 +26,8 @@ for (const mode of ['legacy', 'modern'] as const) {
       for (const tool of tools) {
         assert.deepEqual(tool.inputSchema.properties!['tenant'], {
           type: 'string',
-          enum: [tenantA, tenantB],
-          description: 'The tenant to run in, one of yours. Without it the call runs in your default tenant.',
+          examples: [tenantA, tenantB],
+          description: `The tenant to run in, one of yours: ${tenantA}, ${tenantB}. Without it the call runs in your default tenant.`,
         });
         assert.ok(!(tool.inputSchema.required ?? []).includes('tenant'));
       }
@@ -70,6 +70,15 @@ for (const mode of ['legacy', 'modern'] as const) {
       // The header alone picks the tenant too.
       const viaHeader = parsed(await whoami(client)) as { tenantId: string };
       assert.equal(viaHeader.tenantId, (parsed(agree) as { tenantId: string }).tenantId);
+    });
+
+    it('accepts a tenant argument in uppercase, as the Tenant-Id header does, and runs in the same tenant', async () => {
+      const client = await service.client(await service.token({ tenants: both, defaultTenant: undefined }), { mode });
+      const lower = parsed(await whoami(client, { tenant: tenantB })) as { tenantId: string };
+      const upper = parsed(await whoami(client, { tenant: tenantB.toUpperCase() })) as { tenantId: string };
+      assert.equal(upper.tenantId, lower.tenantId);
+      const viaHeader = await service.client(await service.token({ tenants: both, defaultTenant: undefined }), { mode, headers: { 'Tenant-Id': tenantB.toUpperCase() } });
+      assert.equal((parsed(await whoami(viaHeader)) as { tenantId: string }).tenantId, lower.tenantId);
     });
 
     it('refuses a tenant argument the token does not list', async () => {

@@ -93,10 +93,12 @@ export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[])
     ...tool.inputSchema,
     properties: {
       ...properties,
+      // Not an enum: the token check reads a tenant ID in any case, as it does
+      // from the Tenant-Id header, and refuses one that isn't the caller's.
       [TENANT_ARGUMENT]: {
         type: 'string',
-        enum: [...tenants],
-        description: 'The tenant to run in, one of yours. Without it the call runs in your default tenant.',
+        examples: [...tenants],
+        description: `The tenant to run in, one of yours: ${tenants.join(', ')}. Without it the call runs in your default tenant.`,
       },
     },
   };

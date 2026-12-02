@@ -88,6 +88,13 @@ function quoted(value: string): string {
   return `"${value.replace(/[\\"]/g, '\\$&').replace(/[^\x20-\x7e]/g, ' ')}"`;
 }
 
+const BATCH_REFUSED = 'Batches are not served: send one JSON-RPC message per request.';
+
+/** The caller went away before its body arrived: nothing for the service's log. */
+class CallerWentAway extends Error {
+  override name = 'CallerWentAway';
+}
+
 const EXPECTS_CONTINUE = /(?:^|\W)100-continue(?:$|\W)/i;
 const REFUSAL_STATUS = { badInput: 400, notAllowed: 403 } as const;
 
@@ -188,16 +195,33 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
     return toolResultOf(schema, tool.operation, result);
   }
 
+  // The SDK's own body bound stays at its default: the Node adapter below has
+  // already read the body under `limit` by the time this handler sees it.
   const handler = createMcpHandler(({ authInfo }) => serverFor(authInfo), {
-    maxRequestBodySize: limit,
     // No subscriptions/listen streams: the service keeps nothing open between requests.
     maxSubscriptions: 0,
     onerror: (error) => logger.warn('the MCP server refused or failed a request', { error: errorDetails(error) }),
   });
-  const serveNode = toNodeHandler(handler, {
-    maxRequestBodySize: limit,
-    onerror: (error) => logger.error('the MCP handler failed', { error: errorDetails(error) }),
-  });
+  const serveNode = toNodeHandler(
+    {
+      // One JSON-RPC message per request: a batch (a JSON array, which the SDK's
+      // 2025-era fallback would run all at once) is refused before anything runs.
+      async fetch(request, requestOptions) {
+        if (request.method === 'POST' && /^\s*\[/.test(await request.clone().text())) {
+          return Response.json(jsonRpcError('badInput', BATCH_REFUSED), { status: 400 });
+        }
+        return handler.fetch(request, requestOptions);
+      },
+    },
+    {
+      // Cuts off a body with no stated length at the limit, and answers 413 with Connection: close.
+      maxRequestBodySize: limit,
+      onerror: (error) => {
+        if (error instanceof CallerWentAway) return; // not a fault of the service
+        logger.error('the MCP handler failed', { error: errorDetails(error) });
+      },
+    },
+  );
 
   async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = req.url ?? '/';
@@ -237,6 +261,8 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
       return;
     }
 
+    // A stated length over the limit is refused here, not by the adapter: before
+    // any 100 Continue, and with the connection closed after the answer.
     const length = req.headers['content-length'];
     if (length !== undefined && Number(length) > limit) {
       answerAndClose(req, res, 413, jsonRpcError('badInput', `The request body must not exceed ${limit} bytes.`));
@@ -252,7 +278,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
       resourceMetadataUrl,
       extra: { [ACCESS]: access },
     };
-    await serveNode(bodyLimited(req, res, limit, authInfo), res);
+    await serveNode(asAdapterRequest(req, res, authInfo), res);
   }
 
   return {
@@ -298,23 +324,27 @@ function answerAndClose(req: IncomingMessage, res: ServerResponse, status: numbe
 /**
  * The request as the SDK's Node adapter reads it: the caller's AuthInfo, a
  * fixed Host (the adapter builds a URL from it, and a malformed one would
- * throw; the service's public address comes from its settings), and a body
- * that, once past `limit`, makes the adapter answer 413 and this surface close
- * the connection after that answer. The adapter stops reading then; the
- * request stream is not destroyed under it, so the 413 can still be sent.
+ * throw; the service's public address comes from its settings), and a body.
+ * The adapter stops reading a body early only when it passes the limit: the
+ * request stream is not destroyed under it, so its 413 can still be sent, and
+ * the connection is closed after that answer. A body that breaks off because
+ * the caller went away is reported as CallerWentAway.
  */
-function bodyLimited(req: IncomingMessage, res: ServerResponse, limit: number, auth: AuthInfo) {
+function asAdapterRequest(req: IncomingMessage, res: ServerResponse, auth: AuthInfo) {
   return {
     method: req.method,
     url: req.url,
     headers: { ...req.headers, host: 'localhost' },
     auth,
     async *[Symbol.asyncIterator]() {
-      let read = 0;
-      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-        read += (chunk as Buffer).byteLength;
-        if (read > limit) closeConnectionAfterAnswer(req, res);
-        yield chunk;
+      let complete = false;
+      try {
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) yield chunk;
+        complete = true;
+      } catch (error) {
+        throw new CallerWentAway('the caller went away before sending its whole body', { cause: error });
+      } finally {
+        if (!complete) closeConnectionAfterAnswer(req, res);
       }
     },
   };

@@ -103,9 +103,11 @@ Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`),
 ## The tenant argument
 
 For a caller whose token lists more than one tenant, every tool also takes an
-optional `tenant` argument: `{ "type": "string", "enum": [<the token's
-tenants>] }`. A caller in one tenant gets no such argument, and a call that
-sends one is refused like any unknown argument.
+optional `tenant` argument: a string whose description and `examples` list
+the token's tenants. It is not an enum: like the `Tenant-Id` header it takes a
+tenant ID in any case, and the token check refuses one the token doesn't list.
+A caller in one tenant gets no such argument, and a call that sends one is
+refused like any unknown argument.
 
 - Named: the call runs in that tenant, through jwt-tenant-auth's
   `authenticateInTenant` (the same token check). If the request's `Tenant-Id`
@@ -158,10 +160,13 @@ Handling"), with RFC 6750 section 3
 ## Limits
 
 - **Body:** 1 MiB by default (`maxRequestBodySize`). A stated length over it
-  is refused from the headers. A body with no stated length is counted as it
-  arrives; once it passes the limit the SDK's adapter stops reading and
-  answers 413, and the surface closes the connection after that answer. A
-  client still sending may see a reset instead of the 413.
+  is refused from the headers, before any `100 Continue`. A body with no
+  stated length is cut off by the SDK's Node adapter (its
+  `maxRequestBodySize`), which answers 413; the surface closes the connection
+  after that answer. A client still sending may see a reset instead of the
+  413. A caller that goes away mid-body is not logged.
+- **Batches:** one JSON-RPC message per request. A JSON array body is refused
+  with 400 (code `-32602`) before any of it runs, in either era.
 - **`Expect: 100-continue`:** the surface sends `100 Continue` itself, and
   only once the token check and the stated length have passed. This needs the
   server's `checkContinue` event routed to `handle`.
