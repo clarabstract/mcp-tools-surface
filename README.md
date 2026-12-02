@@ -201,10 +201,3 @@ body limit are also checked over raw sockets. They need Node 24 or later for
 The siblings are installed as copies (`install-links=true`), so every
 package shares one copy of `graphql`. After rebuilding a sibling, run
 `npm run refresh-siblings`; `npm test` refuses to run against stale copies.
-
-## Design notes
-
-The plan is `C:\agents\solutions\framework-runtime\spec\solution-spec.yaml`,
-component `mcp-tools-surface`. Spike results it builds on:
-`C:\agents\solutions\framework-runtime\SPIKES.md`, "Reject before parsing"
-and "The limits".
