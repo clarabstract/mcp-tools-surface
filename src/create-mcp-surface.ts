@@ -219,6 +219,12 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
       },
       maxBodySize: limit,
       tooLarge: () => refusal(413, jsonRpcError('badInput', `The request body must not exceed ${limit} bytes.`)),
+      // The generic answer a failure outside an operation gets.
+      failure: { status: 500, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: MASKED_MESSAGE }) },
+    }).catch((error: unknown) => {
+      // admitRequest has answered with `failure` and closed: only the log is left.
+      logger.error('the MCP surface failed before its handler', { method: req.method, error: errorDetails(error) });
+      return undefined;
     });
     if (!admitted) return;
 
