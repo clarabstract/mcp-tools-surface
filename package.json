@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "The MCP endpoint of a service: each operation of its GraphQL schema as one MCP tool, over stateless Streamable HTTP, with the token check and scope challenges before any body is read",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.15"
