@@ -74,7 +74,7 @@ const NAME_A_TENANT = `Your token marks no default tenant: name one of your tena
 const TENANT_NOT_TEXT = `The ${TENANT_ARGUMENT} argument must be a tenant ID, as text.`;
 const BATCH_REFUSED = 'Batches are not served: send one JSON-RPC message per request.';
 const NOT_JSON = 'The request body must be JSON, sent as application/json.';
-const COMPRESSED = 'Compressed request bodies are not served: send the body with no Content-Encoding.';
+const COMPRESSED = 'Compressed request bodies are not served: send the body with no Content-Encoding, and no Transfer-Encoding but chunked.';
 const NO_VALID_TOKEN = 'The request has no valid bearer token.';
 /** The largest body, in bytes, of a refusal to a request without a valid token. */
 const MAX_UNAUTHENTICATED_BODY_SIZE = 1024;
@@ -307,8 +307,10 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
         const origin = req.headers.origin;
         if (origin !== undefined && origin !== publicOrigin) return refusal(403, jsonRpcError('notAllowed', ORIGIN_REFUSED));
         // Nothing here decompresses a body, so the size limit holds for all it can become.
+        // Node undoes only the chunked transfer coding: it hands over any other still encoded.
         const encoding = req.headers['content-encoding'];
-        if (encoding !== undefined && !/^\s*(identity)?\s*$/i.test(encoding)) {
+        const transfer = req.headers['transfer-encoding'];
+        if ((encoding !== undefined && !/^\s*(identity)?\s*$/i.test(encoding)) || (transfer !== undefined && !/^\s*chunked\s*$/i.test(transfer))) {
           return refusal(415, jsonRpcError('badInput', COMPRESSED), { 'accept-encoding': 'identity' });
         }
         // A POST body that isn't JSON would be refused anyway: refuse it before reading it.

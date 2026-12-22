@@ -320,6 +320,19 @@ describe('the body limit', () => {
     assert.equal(plain.status, 200);
   });
 
+  it('refuses a transfer coding other than chunked alone, which Node hands over still encoded', async () => {
+    for (const coding of ['gzip, chunked', 'GZIP,chunked', 'deflate, chunked', 'identity, chunked']) {
+      const ex = await rawRequest(small.port, postHead({ authorization: `Bearer ${token}`, 'transfer-encoding': coding, expect: '100-continue' }));
+      assert.equal(ex.status, 415, coding);
+      assert.equal(ex.continued, false);
+      assert.ok(ex.closed);
+    }
+    const anonymous = await rawRequest(small.port, postHead({ 'transfer-encoding': 'gzip, chunked' }));
+    assert.equal(anonymous.status, 401, 'the token check comes first');
+    const chunked = await rawRequest(small.port, postHead({ authorization: `Bearer ${token}`, 'transfer-encoding': 'Chunked' }), [`${LIST.length.toString(16)}\r\n${LIST}\r\n0\r\n\r\n`]);
+    assert.equal(chunked.status, 200);
+  });
+
   it('is 1 MiB by default', async () => {
     const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-length': String(1024 * 1024 + 1) }));
     assert.equal(ex.status, 413);
