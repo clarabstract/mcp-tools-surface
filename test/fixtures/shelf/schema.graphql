@@ -31,7 +31,7 @@ type Item @spec(path: "entities.item") {
   price: Decimal
 }
 
-type Caller {
+type Caller @spec(path: "value-types.caller") {
   tenantId: String!
   userId: String!
   roles: String!

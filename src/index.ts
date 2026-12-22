@@ -1,6 +1,7 @@
 export {
   createMcpSurface,
   MCP_PATH,
+  type Logger,
   type McpSurface,
   type McpSurfaceOptions,
   type Runner,

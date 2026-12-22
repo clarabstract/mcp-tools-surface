@@ -27,12 +27,11 @@ a resolver. It verifies no tokens itself: the token check comes from
 import { createMcpSurface } from 'mcp-tools-surface';
 
 const mcp = createMcpSurface({
-  runner,                        // from createCommandRunner
+  runner,                        // from createCommandRunner: its service and execute
   tokenCheck,                    // from createTokenCheck: authenticate and authenticateInTenant
-  serviceName: 'shelf',          // scopes shelf:read and shelf:write; also the MCP server's name
   resourceMetadataUrl: 'https://shelf.example.org/.well-known/oauth-protected-resource/mcp',
   maxRequestBodySize: 1024 * 1024, // the default
-  logger,                        // { error, warn }; console by default; one that throws is ignored
+  logger,                        // { error, warn } (jwt-tenant-auth's FailureLogger); console by default; one that throws is ignored
 });
 
 // In the host's router:
@@ -46,9 +45,8 @@ server.on('checkContinue', route);
 function createMcpSurface(options: McpSurfaceOptions): McpSurface;
 
 interface McpSurfaceOptions {
-  runner: Pick<CommandRunner, 'schema' | 'operations' | 'execute'>;
+  runner: Pick<CommandRunner, 'service' | 'execute'>;
   tokenCheck: Pick<TokenCheck, 'authenticate' | 'authenticateInTenant'>;
-  serviceName: string;
   resourceMetadataUrl: string;
   maxRequestBodySize?: number;
   logger?: Logger;
@@ -62,14 +60,17 @@ interface McpSurface {
 
 The host serves the login discovery document (the protected-resource
 metadata); `resourceMetadataUrl` is its absolute address, at the public origin
-the settings give, and every challenge points at it. `createMcpSurface` throws
+the settings give, and every challenge points at it. Its origin is also the
+only `Origin` the surface serves. The runner's `service` gives the rest: its
+operations become the tools, its name the server's name, its description the
+server's instructions, and its `scopes` the scope names every challenge uses. `createMcpSurface` throws
 a `TypeError` naming every problem with the options, including an operation
 whose arguments can't be described (a custom scalar it doesn't know, a
 recursive input type).
 
 Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`), `SCALAR_WIRE_FORMS`,
 `TENANT_ARGUMENT` (`'tenant'`), and the types
-`McpSurfaceOptions`, `McpSurface`, `Runner`.
+`McpSurfaceOptions`, `McpSurface`, `Runner`, `Logger`.
 
 ## Tools
 
@@ -77,47 +78,54 @@ Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`), `SCALAR_WIRE_FORMS`,
   in the schema. The server's instructions are the schema's own description.
 - **Input schema:** exactly the operation's arguments, as JSON Schema with
   every input type written out in full (no `$ref`), from
-  graphql-input-json-schema. The framework scalars are strings: `Date` with
-  `format: date`, `DateTime` with `format: date-time`, `Decimal` and `Cursor`
-  plain. A mutation the schema doesn't declare idempotent also has the
+  graphql-input-json-schema, taken from the runner's served schema. The
+  framework scalars are strings: `ID` described as 26 Crockford base32
+  characters, `Date` with `format: date`, `DateTime` with
+  `format: date-time`, `Decimal` and `Cursor` plain. Every tool also takes
+  the optional `tenant` argument (below). A mutation the schema doesn't declare idempotent also has the
   optional `idempotencyKey` the runner adds to it. The SDK checks a call's
   arguments against this schema (unknown arguments included) and refuses a
   mismatch as a tool error; the runner checks every value again.
 - **Hints:** `readOnlyHint` for a query; `destructiveHint` for a mutation
   with `@effect(kind: DESTRUCTIVE)`; `idempotentHint` for a query and for a
   mutation with `@effect(idempotent: true)`.
-- **Result:** one text block holding the generated response as JSON: the
-  fields the runner's one rule picks, with each link (an entity inside
-  another entity) as the linked entity's bare ID, and a list of links as a
-  list of IDs (the runner's `withLinksAsIds`).
+- **Result:** one text block holding the runner's `result` as JSON,
+  unchanged: the fields the runner's one rule picks, with each link (an
+  entity inside another entity) as the linked entity's bare ID, and a list
+  of links as a list of IDs.
 
 | Outcome | Tool result |
 | --- | --- |
-| Ran | the generated response as JSON; `null` for a null result that isn't an entity |
-| A declared error in the payload | `isError: true`, the whole generated response as JSON, so the error's `__typename`, `message` and fields are there |
-| A query for one record (a nullable entity) that found none | `isError: true`, `{"__typename":"NotFound","message":"Nothing was found in this tenant."}` |
-| Bad input, a role not allowed, an unexpected failure (from the runner) | `isError: true`, the runner's message (`Unexpected error.` for a failure, whose cause is logged) |
+| `ok` | the result as JSON; `null` for a null result that isn't an entity |
+| `declaredError`, or `notFound` from the payload's errors | `isError: true`, the whole result as JSON, so the error's `__typename`, `message` and fields are there |
+| `notFound` for a query for one record (a nullable entity) that found none | `isError: true`, the runner's `NotFound` error as JSON (`__typename` and `message`) |
+| `badInput`, `notAllowed`, `internal` (from the runner) | `isError: true`, the runner's message (`Unexpected error.` for `internal`, which the runner logs through its own `logFailure`) |
 | Arguments that don't fit the input schema | `isError: true`, the SDK's validation message |
 | A tenant problem (below) | `isError: true`, its message |
 
 ## The tenant argument
 
-For a caller whose token lists more than one tenant, every tool also takes an
-optional `tenant` argument: a string whose description and `examples` list
-the token's tenants. It is not an enum: like the `Tenant-Id` header it takes a
-tenant ID in any case, and the token check refuses one the token doesn't list.
-A caller in one tenant gets no such argument, and a call that sends one is
-refused like any unknown argument.
+Every tool takes an optional `tenant` argument: a string whose description
+and `examples` list the tenants the token lists. It is not an enum: like the
+`Tenant-Id` header it takes a tenant ID in any case, and the token check
+decides. The list is only for showing the choices; the surface never picks a
+tenant from it, even when it holds one.
 
 - Named: the call runs in that tenant, through jwt-tenant-auth's
-  `authenticateInTenant` (the same token check). If the request's `Tenant-Id`
-  header names another tenant, the call is refused as bad input; the same
-  tenant in both is fine.
+  `authenticateInTenant` on the same request's headers (the whole token check
+  again). Its refusal is the call's answer, as a tool error, and the call
+  never falls back to the request's caller: a malformed ID or a header naming
+  another tenant is bad input, a tenant the token doesn't list is not allowed
+  (the message reads the same whether or not the tenant exists). This holds
+  for a caller in one tenant too: a tenant a call names is never ignored.
 - Not named: the call runs in the tenant the token check chose for the
   request: the `Tenant-Id` header's, else the token's default, else its only
-  tenant. A token that lists several tenants and marks none, on a request
-  with no header, still lists the tools; a call that names no tenant is then
-  refused as bad input.
+  tenant. When the token lists tenants but marks no default, and the request
+  has no header (jwt-tenant-auth's `tenantNotNamed`), the request has no
+  caller: it can still list tools and make the protocol's other requests
+  that run no operation, and a tool call that names no tenant is refused as
+  bad input. That is the one refusal of the token check the surface goes
+  past.
 
 ## Challenges and refusals before the body
 
@@ -129,9 +137,10 @@ the connection is destroyed once the answer is written.
 | --- | --- |
 | No `Authorization` header | 401, `WWW-Authenticate: Bearer resource_metadata="<url>", scope="<svc>:read <svc>:write"`, body `{"error":"invalid_token","error_description":…}` |
 | A token that isn't valid (forged, expired, another audience or issuer, no user) | 401, `WWW-Authenticate: Bearer error="invalid_token", error_description="…", resource_metadata="<url>", scope="…"`, same body |
-| A token listing no tenant, or a default it doesn't list, or a `Tenant-Id` it doesn't list | 403, JSON-RPC error body (`id: null`, code `-32003`) |
-| A malformed `Tenant-Id` | 400, JSON-RPC error body (code `-32602`) |
-| The token check throws (issuer keys unreachable) | 500, `Unexpected error.`; logged by jwt-tenant-auth's `logAuthenticateFailure` |
+| A token listing no tenant, or a default it doesn't list, or a `Tenant-Id` it doesn't list | 403, JSON-RPC error body (`id: null`, code `-32003`), no challenge |
+| A malformed `Tenant-Id` | 400, JSON-RPC error body (code `-32602`), no challenge |
+| A valid token, and an `Origin` header that isn't the service's own (the origin of `resourceMetadataUrl`) | 403, JSON-RPC error body (code `-32003`), no challenge |
+| The token check throws (issuer keys unreachable) | 500, JSON-RPC error body, `Unexpected error.`; logged by jwt-tenant-auth's `callerOrRefusal` |
 | A stated `Content-Length` over the limit | 413, JSON-RPC error body |
 
 **The scope challenge.** A query needs `<svc>:read` and a mutation
@@ -155,6 +164,18 @@ The forms follow the MCP authorization specification, revision 2026-07-28:
 Handling"), with RFC 6750 section 3
 (<https://datatracker.ietf.org/doc/html/rfc6750#section-3>) and RFC 9728
 (<https://datatracker.ietf.org/doc/html/rfc9728>).
+
+Once the body is read, a request whose `Mcp-Method` header names another
+method than the body's, or whose `Mcp-Name` header names another tool (or
+resource, or task) than the body's, is refused with 400 and a JSON-RPC error
+body (code `-32602`) before anything runs, in either protocol era. Those
+headers are never used for anything else: the body says what a request is.
+
+## Caching
+
+On the 2026-07-28 revision the tool list and `server/discover` carry
+`cacheScope: "private"` and `ttlMs: 0`: a tool list holds the caller's
+tenants, so no shared cache may keep it.
 
 ## Limits
 

@@ -2,8 +2,7 @@
 // tenants, the Tenant-Id header, and the two disagreeing.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { newWireId } from 'graphql-command-runner';
-import { parsed, startService, tenantA, tenantB, textOf, type TestService } from './support/service.ts';
+import { newWireId, parsed, startService, tenantA, tenantB, textOf, type TestService } from './support/service.ts';
 
 const both = { [tenantA]: ['MEMBER'], [tenantB]: ['MEMBER', 'ADMIN'] };
 
@@ -20,14 +19,14 @@ for (const mode of ['legacy', 'modern'] as const) {
     const whoami = async (client: Awaited<ReturnType<TestService['client']>>, args: Record<string, unknown> = {}) =>
       client.callTool({ name: 'whoami', arguments: args });
 
-    it('gives every tool an optional tenant argument, one of the tenants the token lists, for a caller in several', async () => {
+    it('gives every tool an optional tenant argument whose description lists the tenants the token lists', async () => {
       const client = await service.client(await service.token({ tenants: both }), { mode });
       const { tools } = await client.listTools();
       for (const tool of tools) {
         assert.deepEqual(tool.inputSchema.properties!['tenant'], {
           type: 'string',
           examples: [tenantA, tenantB],
-          description: `The tenant to run in, one of yours: ${tenantA}, ${tenantB}. Without it the call runs in your default tenant.`,
+          description: `The tenant to run in, one of yours: ${tenantA}, ${tenantB}. Without it the call runs in the tenant the Tenant-Id header names, or else your default one.`,
         });
         assert.ok(!(tool.inputSchema.required ?? []).includes('tenant'));
       }
@@ -54,7 +53,8 @@ for (const mode of ['legacy', 'modern'] as const) {
       assert.ok(tools.every((t) => t.inputSchema.properties!['tenant']));
       const none = await whoami(client);
       assert.equal(none.isError, true);
-      assert.match(textOf(none), /several tenants/);
+      assert.match(textOf(none), /marks no default tenant/);
+      assert.match((tools[0]!.inputSchema.properties!['tenant'] as { description: string }).description, /marks no default tenant/);
       const named = parsed(await whoami(client, { tenant: tenantA })) as { tenantId: string };
       assert.ok(named.tenantId);
     });
@@ -90,6 +90,33 @@ for (const mode of ['legacy', 'modern'] as const) {
     it('lets a caller in several tenants with no default use the Tenant-Id header instead', async () => {
       const client = await service.client(await service.token({ tenants: both, defaultTenant: undefined }), { mode, headers: { 'Tenant-Id': tenantB } });
       assert.equal(parsed(await client.callTool({ name: 'adminReport', arguments: {} })), 'all good');
+    });
+
+    it('never picks the one tenant left for a call that names none, when another was dropped for being listed twice', async () => {
+      const twice = newWireId();
+      const token = await service.token({ tenants: { [twice]: ['MEMBER'], [twice.toUpperCase()]: ['MEMBER'], [tenantB]: ['MEMBER'] }, defaultTenant: undefined });
+      const client = await service.client(token, { mode });
+      const { tools } = await client.listTools();
+      assert.deepEqual((tools[0]!.inputSchema.properties!['tenant'] as { examples: string[] }).examples, [tenantB]);
+      const none = await whoami(client);
+      assert.equal(none.isError, true);
+      assert.match(textOf(none), /name one/);
+      assert.equal((await whoami(client, { tenant: tenantB })).isError, undefined);
+      assert.equal((await whoami(client, { tenant: twice })).isError, true, 'the tenant listed twice is not listed');
+    });
+
+    it('checks a tenant argument sent by a caller in one tenant too, and never ignores it', async () => {
+      const client = await service.client(await service.token(), { mode });
+      const own = parsed(await whoami(client, { tenant: tenantA })) as { tenantId: string };
+      assert.equal(own.tenantId, (parsed(await whoami(client)) as { tenantId: string }).tenantId);
+      const other = await whoami(client, { tenant: newWireId() });
+      assert.equal(other.isError, true);
+      assert.equal(textOf(other), 'Not allowed: the token does not list the caller in that tenant.');
+      const malformed = await whoami(client, { tenant: 'junk' });
+      assert.equal(malformed.isError, true);
+      assert.match(textOf(malformed), /malformed/);
+      const notText = await client.callTool({ name: 'whoami', arguments: { tenant: 7 } });
+      assert.equal(notText.isError, true);
     });
   });
 }

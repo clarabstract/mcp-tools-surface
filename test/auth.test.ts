@@ -2,8 +2,7 @@
 // raw sockets and through the SDK's own client.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { newWireId } from 'graphql-command-runner';
-import { METADATA_URL, READ, WRITE, parsed, startService, tenantA, type TestService } from './support/service.ts';
+import { METADATA_URL, READ, WRITE, newWireId, parsed, startService, tenantA, type TestService } from './support/service.ts';
 import { postHead, rawRequest } from './support/raw.ts';
 import { ROLES } from './support/cluster.ts';
 
@@ -40,14 +39,9 @@ describe('the token check and the login challenge', () => {
 
   it('refuses an invalid, expired, foreign or userless token with an invalid_token challenge', async () => {
     const other = await service.issuer.issueToken({ audience: 'https://elsewhere.example.test/mcp', userId: newWireId(), tenants: { [tenantA]: ['MEMBER'] } });
-    const expired = await service.issuer.signToken({
-      iss: service.issuer.issuer,
-      aud: 'https://shelf.example.test/mcp',
-      exp: Math.floor(Date.now() / 1000) - 5,
-      [`${service.issuer.namespace}user_id`]: newWireId(),
-      [`${service.issuer.namespace}tenants`]: { [tenantA]: ['MEMBER'] },
-    });
-    const userless = await service.token({ claims: { [`${service.issuer.namespace}user_id`]: undefined } });
+    const expired = await service.token({ expiresIn: -5 });
+    const namespace = service.issuer.trustedIssuer.claims.namespace;
+    const userless = await service.token({ claims: { [`${namespace}user_id`]: undefined } });
     for (const token of ['junk', other, expired, userless]) {
       const res = await fetch(service.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: LIST });
       assert.equal(res.status, 401);
@@ -289,5 +283,89 @@ describe('batches', () => {
     const superuser = service.db.connect(ROLES.superuser);
     const [row] = await superuser`select count(*)::int n from shelf where name like 'Batch %'`;
     assert.equal(row!.n, 0);
+  });
+});
+
+describe('origins, standard headers and caching', () => {
+  let service: TestService;
+  before(async () => {
+    service = await startService('origins');
+  });
+  after(async () => {
+    await service.close();
+  });
+
+  const META = {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientInfo': { name: 'raw', version: '1' },
+    'io.modelcontextprotocol/clientCapabilities': {},
+  };
+
+  /** A 2026-07-28 request, with the standard headers the body calls for unless `headers` replaces them. */
+  async function modern(token: string, method: string, params: Record<string, unknown>, headers: Record<string, string> = {}) {
+    const res = await fetch(service.url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': method,
+        ...(typeof params['name'] === 'string' ? { 'mcp-name': params['name'] } : {}),
+        ...headers,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: META } }),
+    });
+    const text = await res.text();
+    const json = res.headers.get('content-type')?.includes('text/event-stream')
+      ? JSON.parse(text.split('\n').filter((l) => l.startsWith('data:')).at(-1)!.slice(5))
+      : text
+        ? JSON.parse(text)
+        : undefined;
+    return { status: res.status, json };
+  }
+
+  it("refuses a request from another origin with 403 and no challenge, after the token check, and serves the service's own", async () => {
+    const token = await service.token();
+    const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, origin: 'https://evil.example.test', 'content-length': '100000' }));
+    assert.equal(ex.status, 403);
+    assert.equal(ex.headers['www-authenticate'], undefined);
+    assert.ok(ex.closed, 'refused before the body');
+    assert.equal((JSON.parse(ex.body) as { error: { code: number } }).error.code, -32003);
+    const anonymous = await rawRequest(service.port, postHead({ origin: 'https://evil.example.test', 'content-length': '10' }));
+    assert.equal(anonymous.status, 401, 'the token check comes first');
+    const own = await modern(token, 'tools/list', {}, { origin: 'https://shelf.example.test' });
+    assert.equal(own.status, 200);
+  });
+
+  it('refuses an Mcp-Method or Mcp-Name header that disagrees with the body with 400, and runs nothing', async () => {
+    const token = await service.token();
+    const call = { name: 'addShelf', arguments: { name: 'Header mismatch' } };
+    const wrongMethod = await modern(token, 'tools/call', call, { 'mcp-method': 'tools/list' });
+    assert.equal(wrongMethod.status, 400);
+    const wrongName = await modern(token, 'tools/call', call, { 'mcp-name': 'items' });
+    assert.equal(wrongName.status, 400);
+    // A legacy-era request that sends the header is held to it too.
+    const legacy = await fetch(service.url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-name': 'items' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: call }),
+    });
+    assert.equal(legacy.status, 400);
+    const superuser = service.db.connect(ROLES.superuser);
+    const [row] = await superuser`select count(*)::int n from shelf where name = 'Header mismatch'`;
+    assert.equal(row!.n, 0);
+    const right = await modern(token, 'tools/call', call);
+    assert.equal(right.status, 200);
+    assert.equal(right.json.result.isError, undefined);
+  });
+
+  it('marks the tool list and the discovery answer as the caller\'s alone', async () => {
+    const token = await service.token();
+    const list = await modern(token, 'tools/list', {});
+    assert.equal(list.json.result.cacheScope, 'private');
+    const discover = await modern(token, 'server/discover', {});
+    assert.equal(discover.json.result.cacheScope, 'private');
   });
 });

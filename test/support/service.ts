@@ -3,12 +3,12 @@
 // the MCP surface on a real Node HTTP server.
 import http from 'node:http';
 import net from 'node:net';
-import { createCommandRunner, IDEMPOTENCY_KEY_TABLE_SQL, loadTypeDefs, newWireId, type CommandRunner, type Logger } from 'graphql-command-runner';
+import { createCommandRunner, IDEMPOTENCY_KEY_TABLE_SQL, newId, type CommandRunner } from 'graphql-command-runner';
 import { createTokenCheck, type TokenCheck } from 'jwt-tenant-auth';
 import { startLocalIssuer, type LocalIssuer, type LocalTokenRequest } from 'jwt-tenant-auth/local-issuer';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { createMcpSurface, type McpSurfaceOptions } from '../../src/index.ts';
-import { SCHEMA_FILES, handlers, shelfTables } from '../fixtures/shelf/service.ts';
+import { createMcpSurface, type Logger, type McpSurfaceOptions } from '../../src/index.ts';
+import { handlers, shelfDefinition, shelfTables } from '../fixtures/shelf/service.ts';
 import { createTestDatabase, ROLES, type TestDatabase } from './cluster.ts';
 
 export const AUDIENCE = 'https://shelf.example.test/mcp';
@@ -17,7 +17,7 @@ export const READ = 'shelf:read';
 export const WRITE = 'shelf:write';
 
 export interface LogLine {
-  level: 'error' | 'warn';
+  level: 'error' | 'warn' | 'failure';
   message: string;
   details?: Record<string, unknown>;
 }
@@ -37,6 +37,19 @@ export interface TestService {
   /** Another server on the same runner, with the surface given other options. */
   serve(options: Partial<McpSurfaceOptions>): Promise<{ url: string; port: number; close(): Promise<void> }>;
   close(): Promise<void>;
+}
+
+const CROCKFORD = '0123456789abcdefghjkmnpqrstvwxyz';
+
+/** A new ID in its wire form, as a token or a client carries it: a UUIDv7 as 26 Crockford base32 characters. */
+export function newWireId(): string {
+  let value = BigInt(`0x${newId().replaceAll('-', '')}`);
+  let out = '';
+  for (let i = 0; i < 26; i++) {
+    out = CROCKFORD[Number(value & 31n)] + out;
+    value >>= 5n;
+  }
+  return out;
 }
 
 export const tenantA = newWireId();
@@ -64,17 +77,22 @@ async function listen(options: McpSurfaceOptions) {
 
 export async function startService(label: string): Promise<TestService> {
   const db = await createTestDatabase(label);
-  await db.migrate(shelfTables(ROLES.service) + IDEMPOTENCY_KEY_TABLE_SQL.replaceAll(':service_login', ROLES.service));
+  await db.migrate(`${shelfTables(ROLES.service)}\n${IDEMPOTENCY_KEY_TABLE_SQL}\nGRANT SELECT, INSERT, UPDATE ON idempotency_key TO ${ROLES.service};`);
   const sql = db.connect(ROLES.service);
   const logs: LogLine[] = [];
   const logger: Logger = {
     error: (message, details) => logs.push({ level: 'error', message, ...(details ? { details } : {}) }),
     warn: (message, details) => logs.push({ level: 'warn', message, ...(details ? { details } : {}) }),
   };
-  const runner = await createCommandRunner({ typeDefs: await loadTypeDefs(SCHEMA_FILES), handlers, sql, serviceName: 'shelf', logger });
+  const runner = await createCommandRunner({
+    ...shelfDefinition(),
+    handlers,
+    sql,
+    logFailure: (failure) => logs.push({ level: 'failure', message: 'internal outcome', details: { ...failure } }),
+  });
   const issuer = await startLocalIssuer({ mode: 'test' });
   const tokenCheck = createTokenCheck({ mode: 'test', audience: AUDIENCE, trustedIssuers: [issuer.trustedIssuer] });
-  const base: McpSurfaceOptions = { runner, tokenCheck, serviceName: 'shelf', resourceMetadataUrl: METADATA_URL, logger };
+  const base: McpSurfaceOptions = { runner, tokenCheck, resourceMetadataUrl: METADATA_URL, logger };
   const main = await listen(base);
   const extra: { close(): Promise<void> }[] = [];
   const clients: Client[] = [];

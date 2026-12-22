@@ -1,14 +1,5 @@
-import type { ExecutionResult, GraphQLSchema } from 'graphql';
-import {
-  MASKED_MESSAGE,
-  NOT_FOUND_MESSAGE,
-  NOT_FOUND_TYPENAME,
-  outcomeOf,
-  responseShape,
-  withLinksAsIds,
-  type OperationInfo,
-  type ResponseShape,
-} from 'graphql-command-runner';
+import type { GraphQLSchema } from 'graphql';
+import type { ExecuteResult, OperationDescription } from 'graphql-command-runner';
 import { describeArguments, type JsonSchema } from 'graphql-input-json-schema';
 
 /** What a tool call answers: the MCP `CallToolResult` this surface builds. */
@@ -20,14 +11,10 @@ export interface ToolResult {
 
 /** One operation as a tool, built once at startup. */
 export interface ToolDefinition {
-  readonly operation: OperationInfo;
-  /** The scope a call needs: the service's read scope for a query, its write scope for a mutation. */
-  readonly scope: string;
+  readonly operation: OperationDescription;
   /** The operation's arguments as JSON Schema, without the tenant argument. */
   readonly inputSchema: JsonSchema;
   readonly annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean };
-  /** The shape of the operation's generated response, which a result is sent in. */
-  readonly shape: ResponseShape;
 }
 
 /**
@@ -35,20 +22,21 @@ export interface ToolDefinition {
  * value again; these tell a client what to send.
  */
 export const SCALAR_WIRE_FORMS: Readonly<Record<string, JsonSchema>> = Object.freeze({
+  ID: { type: 'string', description: 'An ID: 26 Crockford base32 characters, such as "01jdq8m2k4t9v6x3c5b7n0p2r4".' },
   Date: { type: 'string', format: 'date', description: 'A date, YYYY-MM-DD.' },
   DateTime: { type: 'string', format: 'date-time', description: 'An RFC 3339 timestamp with an offset.' },
   Decimal: { type: 'string', description: 'A plain decimal number written as a string, with no exponent, such as "12.50".' },
   Cursor: { type: 'string' },
 });
 
-/** The name of the argument a caller in several tenants picks one with. */
+/** The name of the argument a tool call names its tenant in. */
 export const TENANT_ARGUMENT = 'tenant';
 
 /**
  * Every operation as a tool. Throws, naming the operation, when one's
  * arguments can't be described (an unknown scalar, a recursive input type).
  */
-export function defineTools(schema: GraphQLSchema, operations: readonly OperationInfo[], serviceName: string): ToolDefinition[] {
+export function defineTools(schema: GraphQLSchema, operations: readonly OperationDescription[]): ToolDefinition[] {
   const problems: string[] = [];
   const tools: ToolDefinition[] = [];
   for (const operation of operations) {
@@ -56,6 +44,10 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
     const field = root?.getFields()[operation.name];
     if (!field) {
       problems.push(`${operation.name} is not a field of the schema's ${operation.kind} type`);
+      continue;
+    }
+    if (field.args.some((arg) => arg.name === TENANT_ARGUMENT)) {
+      problems.push(`${operation.name} has an argument named ${TENANT_ARGUMENT}, which the surface keeps for the tenant`);
       continue;
     }
     let inputSchema: JsonSchema;
@@ -68,7 +60,6 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
     const reads = operation.kind === 'query';
     tools.push({
       operation,
-      scope: `${serviceName}:${reads ? 'read' : 'write'}`,
       inputSchema,
       annotations: {
         readOnlyHint: reads,
@@ -76,7 +67,6 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
         // A read can always be repeated; a mutation only when the schema says so.
         idempotentHint: reads || operation.idempotent,
       },
-      shape: responseShape(schema, operation.responseDocument),
     });
   }
   if (problems.length) throw new TypeError(`The MCP surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
@@ -84,13 +74,16 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
 }
 
 /**
- * The tool's input schema for one caller: the operation's arguments, plus an
- * optional tenant argument, one of the caller's tenants, when the token lists
- * more than one.
+ * The tool's input schema for one request: the operation's arguments, plus an
+ * optional tenant argument whose description lists the tenants the token
+ * lists. Every tool takes it, so that a tenant a call names is never ignored.
+ * `chosen` says whether the request already runs in a tenant without it.
  */
-export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[]): JsonSchema {
-  if (tenants.length < 2) return tool.inputSchema;
+export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[], chosen: boolean): JsonSchema {
   const properties = (tool.inputSchema['properties'] ?? {}) as Record<string, unknown>;
+  const fallback = chosen
+    ? 'Without it the call runs in the tenant the Tenant-Id header names, or else your default one.'
+    : 'Your token marks no default tenant, so name one here or in the Tenant-Id header.';
   return {
     ...tool.inputSchema,
     properties: {
@@ -100,7 +93,7 @@ export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[])
       [TENANT_ARGUMENT]: {
         type: 'string',
         examples: [...tenants],
-        description: `The tenant to run in, one of yours: ${tenants.join(', ')}. Without it the call runs in your default tenant.`,
+        description: `The tenant to run in, one of yours: ${tenants.join(', ')}. ${fallback}`,
       },
     },
   };
@@ -116,23 +109,20 @@ export function toolError(message: string): ToolResult {
 }
 
 /**
- * The tool result for what the runner returned for one operation's generated
- * response document: the response as JSON text, each link as the linked
- * entity's bare ID; a declared error as a tool
- * error holding the whole response, so its type name and fields are there; a
- * query for one record that found none as a tool error holding the
- * framework's NotFound; any other error as a tool error with its message.
+ * The tool result for how the runner says a call ended: its `result` as JSON
+ * text, every link already a bare ID; a declared error as a tool error holding
+ * the whole result, so the error's type name and fields are there; a record
+ * that wasn't found as a tool error holding the framework's NotFound; any
+ * other outcome as a tool error with the runner's message.
  */
-export function toolResultOf(tool: ToolDefinition, result: ExecutionResult): ToolResult {
-  const { operation } = tool;
-  const outcome = outcomeOf(result, operation);
-  const first = result.errors?.[0];
-  if (first) return toolError(first.message || MASKED_MESSAGE);
-  const data = result.data as Record<string, unknown> | null | undefined;
-  if (outcome === 'internal' || !data) return toolError(MASKED_MESSAGE);
-  const value = data[operation.name];
-  if (outcome === 'notFound' && value === null) {
-    return toolError(JSON.stringify({ __typename: NOT_FOUND_TYPENAME, message: NOT_FOUND_MESSAGE }));
+export function toolResultOf(result: ExecuteResult): ToolResult {
+  switch (result.outcome) {
+    case 'ok':
+      return text(JSON.stringify(result.result), false);
+    case 'notFound':
+    case 'declaredError':
+      return text(JSON.stringify(result.result ?? result.errors[0]), true);
+    default:
+      return toolError(result.message);
   }
-  return text(JSON.stringify(withLinksAsIds(tool.shape, value)), outcome !== undefined);
 }

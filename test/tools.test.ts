@@ -3,8 +3,7 @@
 // SDK's stateless fallback) and in the 2026-07-28 era.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { newWireId } from 'graphql-command-runner';
-import { parsed, startService, tenantA, textOf, type TestService } from './support/service.ts';
+import { newWireId, parsed, startService, tenantA, textOf, type TestService } from './support/service.ts';
 
 for (const mode of ['legacy', 'modern'] as const) {
   describe(`tools (${mode} negotiation)`, () => {
@@ -33,13 +32,19 @@ for (const mode of ['legacy', 'modern'] as const) {
       assert.deepEqual(byName.get('markSeen')!.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     });
 
-    it("gives each tool an input schema of exactly the operation's arguments, written out in full", async () => {
+    it("gives each tool an input schema of the operation's arguments, written out in full, and the tenant argument", async () => {
       const client = await clientFor(await service.token());
       const { tools } = await client.listTools();
+      const ID = { type: 'string', description: 'An ID: 26 Crockford base32 characters, such as "01jdq8m2k4t9v6x3c5b7n0p2r4".' };
+      for (const tool of tools) {
+        const tenant = tool.inputSchema.properties!['tenant'] as { type: string; examples: string[] };
+        assert.equal(tenant.type, 'string', `${tool.name} takes a tenant, even for a caller in one`);
+        assert.deepEqual(tenant.examples, [tenantA]);
+        assert.ok(!(tool.inputSchema.required ?? []).includes('tenant'));
+        delete tool.inputSchema.properties!['tenant'];
+      }
       const addItem = tools.find((t) => t.name === 'addItem')!;
-      // The runner adds the key, with a description of its own.
       const key = addItem.inputSchema.properties!['idempotencyKey'] as { description?: string };
-      assert.match(key.description ?? '', /same key/);
       delete key.description;
       assert.deepEqual(addItem.inputSchema, {
         type: 'object',
@@ -57,14 +62,13 @@ for (const mode of ['legacy', 'modern'] as const) {
             required: ['title', 'kind', 'addedOn'],
             additionalProperties: false,
           },
-          shelfId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          shelfId: { anyOf: [ID, { type: 'null' }] },
           idempotencyKey: { anyOf: [{ type: 'string' }, { type: 'null' }] },
         },
         required: ['item'],
         additionalProperties: false,
       });
       assert.ok(!JSON.stringify(tools).includes('$ref'));
-      assert.ok(!JSON.stringify(tools).includes('"tenant"'), 'a caller in one tenant gets no tenant argument');
       // Queries and idempotent mutations take no key.
       const whoami = tools.find((t) => t.name === 'whoami')!;
       assert.deepEqual(whoami.inputSchema, { type: 'object', properties: {}, additionalProperties: false });
@@ -130,7 +134,7 @@ for (const mode of ['legacy', 'modern'] as const) {
       const badDecimal = await client.callTool({ name: 'addItem', arguments: { item: { title: `Bad price ${mode}`, kind: 'BOOK', addedOn: '2026-02-01', price: '1e3' } } });
       assert.equal(badDecimal.isError, true);
       assert.match(textOf(badDecimal), /Decimal/);
-      const unknown = await client.callTool({ name: 'whoami', arguments: { tenant: tenantA } });
+      const unknown = await client.callTool({ name: 'whoami', arguments: { nope: 1 } });
       assert.equal(unknown.isError, true);
       const items = parsed(await client.callTool({ name: 'items', arguments: {} })) as { title: string }[];
       assert.ok(!items.some((i) => i.title.startsWith('Bad ')));
@@ -153,7 +157,9 @@ for (const mode of ['legacy', 'modern'] as const) {
       assert.ok(!JSON.stringify(result).includes('secret'));
       const items = parsed(await client.callTool({ name: 'items', arguments: {} })) as { title: string }[];
       assert.ok(!items.some((i) => i.title === title));
-      assert.ok(service.logs.some((l) => JSON.stringify(l).includes('secret internal detail')));
+      const record = service.logs.find((l) => l.level === 'failure' && l.details?.['operation'] === 'addItemThenThrow');
+      assert.ok(record, 'the runner logged the failure');
+      assert.ok(!JSON.stringify(service.logs).includes('secret'), 'and no message text');
     });
 
     it('returns the first result to a retry with the same idempotency key, and refuses the key with other arguments', async () => {

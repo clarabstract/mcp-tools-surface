@@ -1,12 +1,22 @@
 // Handlers and tables for the shelf test service. Handlers never name the
 // tenant: the tables' defaults and policies supply it.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TransactionSql } from 'postgres';
-import { declaredError, newId, type Handler } from 'graphql-command-runner';
+import { newId, type Handler, type ServiceDefinition } from 'graphql-command-runner';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const SCHEMA_FILES = [path.join(here, 'framework.graphql'), path.join(here, 'schema.graphql')];
+
+/** The shelf service, as its author writes it: its schema and entity specs. */
+export function shelfDefinition(): ServiceDefinition {
+  const entities = path.join(here, 'entities');
+  return {
+    name: 'shelf',
+    schema: fs.readFileSync(path.join(here, 'schema.graphql'), 'utf8'),
+    entitySpecs: fs.readdirSync(entities).map((file) => fs.readFileSync(path.join(entities, file), 'utf8')),
+  };
+}
 
 const walled = (table: string, serviceLogin: string) => `
 ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
@@ -106,16 +116,16 @@ export const handlers: Record<string, Handler> = {
     const row = await insertItem(tx, args.item, args.shelfId ?? null);
     if (row) return { item: toItem(row) };
     const [existing] = await tx.unsafe<ItemRow[]>(`select ${COLUMNS} from item where title = $1`, [args.item.title]);
-    return { item: null, errors: [declaredError('TitleTaken', { message: 'An item with that title exists.', item: toItem(existing!) })] };
+    return { item: null, errors: [{ __typename: 'TitleTaken', message: 'An item with that title exists.', item: toItem(existing!) }] };
   },
   async removeItem({ tx, args }) {
     const deleted = await tx`delete from item where id = ${args.id}`;
-    if (deleted.count === 0) return { id: null, errors: [declaredError('NotFound', { message: 'No item has that ID.' })] };
+    if (deleted.count === 0) return { id: null, errors: [{ __typename: 'NotFound', message: 'No item has that ID.' }] };
     return { id: args.id };
   },
   async markSeen({ tx, args }) {
     const updated = await tx`update item set seen = true where id = ${args.id}`;
-    if (updated.count === 0) return { id: null, errors: [declaredError('NotFound', { message: 'No item has that ID.' })] };
+    if (updated.count === 0) return { id: null, errors: [{ __typename: 'NotFound', message: 'No item has that ID.' }] };
     return { id: args.id };
   },
   async addItemThenThrow({ tx, args }) {

@@ -1,0 +1,13 @@
+format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+entity: shelf
+description: >
+  A shelf in a household, for the MCP surface's tests.
+identity:
+  same-when: >
+    Two shelves are the same when they have the same {properties.name}.
+  referred-to-as: >
+    By its name: "Hall".
+properties:
+  name:
+    type: short-text
+    required: true

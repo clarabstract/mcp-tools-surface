@@ -1,0 +1,24 @@
+format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+entity: item
+description: >
+  A book or film a household keeps, for the MCP surface's tests.
+identity:
+  same-when: >
+    Two items are the same when they have the same {properties.title}.
+  referred-to-as: >
+    By its title: "Dune".
+properties:
+  title:
+    type: short-text
+    required: true
+  kind:
+    type: one-of
+    values: [book, film]
+    required: true
+  shelf:
+    type: entities.shelf
+  added-on:
+    type: date
+    required: true
+  price:
+    type: decimal
