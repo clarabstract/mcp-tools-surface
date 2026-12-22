@@ -382,7 +382,7 @@ const NAME_SOURCE: Readonly<Record<string, string>> = Object.freeze({
   'prompts/get': 'name',
   'resources/read': 'uri',
   'tasks/get': 'taskId',
-  'tasks/result': 'taskId',
+  'tasks/update': 'taskId',
   'tasks/cancel': 'taskId',
 });
 

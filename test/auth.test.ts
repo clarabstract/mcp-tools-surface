@@ -167,6 +167,9 @@ describe('the token check and the login challenge', () => {
       assert.equal(expired.status, 401);
       assert.match(expired.headers.get('www-authenticate')!, /^Bearer error="invalid_token", .*resource_metadata=/);
       assert.deepEqual(await expired.json(), { error: 'invalid_token', error_description: 'The bearer token has expired.' });
+      const wordy = await call(async () => ({ ok: false, outcome: 'unauthenticated', message: 'x'.repeat(5000) }), era, meta);
+      assert.equal(wordy.status, 401);
+      assert.ok(Buffer.byteLength(await wordy.text()) <= 1024);
     }
     assert.equal(executed, 0, 'nothing ran');
   });
@@ -430,6 +433,13 @@ describe('origins, standard headers and caching', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: call }),
     });
     assert.equal(legacy.status, 400);
+    for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+      const agrees = await modern(token, method, { taskId: 't1' }, { 'mcp-name': 't1' });
+      assert.doesNotMatch(JSON.stringify(agrees.json), /Mcp-Name/, `${method}: a header that agrees isn't blamed`);
+      const differs = await modern(token, method, { taskId: 't1' }, { 'mcp-name': 't2' });
+      assert.equal(differs.status, 400, method);
+      assert.match(JSON.stringify(differs.json), /Mcp-Name/);
+    }
     const nameOnList = await modern(token, 'tools/list', {}, { 'mcp-name': 'items' });
     assert.equal(nameOnList.status, 400, 'a list names nothing for the header to mirror');
     const superuser = service.db.connect(ROLES.superuser);
