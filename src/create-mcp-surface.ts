@@ -66,6 +66,7 @@ const MASKED_MESSAGE = 'Unexpected error.';
 const NAME_A_TENANT = `Your token marks no default tenant: name one of your tenants in the ${TENANT_ARGUMENT} argument or the Tenant-Id header.`;
 const TENANT_NOT_TEXT = `The ${TENANT_ARGUMENT} argument must be a tenant ID, as text.`;
 const BATCH_REFUSED = 'Batches are not served: send one JSON-RPC message per request.';
+const NOT_JSON = 'The request body must be JSON, sent as application/json.';
 const ORIGIN_REFUSED = "Requests from other origins than the service's own are not served.";
 
 /** An HTTP quoted-string (RFC 9110), for a challenge parameter. */
@@ -278,6 +279,10 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
         // The service serves no pages, so a browser page on any other origin is refused.
         const origin = req.headers.origin;
         if (origin !== undefined && origin !== publicOrigin) return refusal(403, jsonRpcError('notAllowed', ORIGIN_REFUSED));
+        // A POST body that isn't JSON would be refused anyway: refuse it before reading it.
+        if (req.method === 'POST' && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
+          return refusal(415, jsonRpcError('badInput', NOT_JSON));
+        }
         return undefined;
       },
       maxBodySize: limit,
@@ -339,6 +344,16 @@ function decodedNameHeader(value: string): string | undefined {
  * headers are never used to decide anything else: the body says which method
  * and tool a request is.
  */
+/** The field of a request's params that its `Mcp-Name` header mirrors, by method. A header on any other method is refused. */
+const NAME_SOURCE: Readonly<Record<string, string>> = Object.freeze({
+  'tools/call': 'name',
+  'prompts/get': 'name',
+  'resources/read': 'uri',
+  'tasks/get': 'taskId',
+  'tasks/result': 'taskId',
+  'tasks/cancel': 'taskId',
+});
+
 function refusedByBody(headers: Headers, text: string): string | undefined {
   if (/^\s*\[/.test(text)) return BATCH_REFUSED;
   let message: unknown;
@@ -353,9 +368,10 @@ function refusedByBody(headers: Headers, text: string): string | undefined {
   if (methodHeader !== null && methodHeader !== method) return "The Mcp-Method header must name the body's method.";
   const nameHeader = headers.get('mcp-name');
   if (nameHeader !== null) {
-    const p = (params ?? {}) as { name?: unknown; uri?: unknown; taskId?: unknown };
-    const named = [p.name, p.uri, p.taskId].find((v) => typeof v === 'string');
-    if (named !== undefined && decodedNameHeader(nameHeader) !== named) return 'The Mcp-Name header must name what the body names.';
+    const p = (params ?? {}) as Record<string, unknown>;
+    const source = typeof method === 'string' ? NAME_SOURCE[method] : undefined;
+    const named = source === undefined ? undefined : p[source];
+    if (typeof named !== 'string' || decodedNameHeader(nameHeader) !== named) return 'The Mcp-Name header must name what the body names.';
   }
   return undefined;
 }

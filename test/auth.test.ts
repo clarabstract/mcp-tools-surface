@@ -353,6 +353,8 @@ describe('origins, standard headers and caching', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: call }),
     });
     assert.equal(legacy.status, 400);
+    const nameOnList = await modern(token, 'tools/list', {}, { 'mcp-name': 'items' });
+    assert.equal(nameOnList.status, 400, 'a list names nothing for the header to mirror');
     const superuser = service.db.connect(ROLES.superuser);
     const [row] = await superuser`select count(*)::int n from shelf where name = 'Header mismatch'`;
     assert.equal(row!.n, 0);
@@ -367,5 +369,12 @@ describe('origins, standard headers and caching', () => {
     assert.equal(list.json.result.cacheScope, 'private');
     const discover = await modern(token, 'server/discover', {});
     assert.equal(discover.json.result.cacheScope, 'private');
+  });
+
+  it('refuses a POST whose body is not declared JSON from the headers, before reading it', async () => {
+    const token = await service.token();
+    const ex = await rawRequest(service.port, postHead({ authorization: `Bearer ${token}`, 'content-type': 'text/plain', 'content-length': '100000' }));
+    assert.equal(ex.status, 415);
+    assert.ok(ex.closed, 'refused before the body');
   });
 });

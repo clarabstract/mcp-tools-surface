@@ -141,6 +141,7 @@ the connection is destroyed once the answer is written.
 | A malformed `Tenant-Id` | 400, JSON-RPC error body (code `-32602`), no challenge |
 | A valid token, and an `Origin` header that isn't the service's own (the origin of `resourceMetadataUrl`) | 403, JSON-RPC error body (code `-32003`), no challenge |
 | The token check throws (issuer keys unreachable) | 500, JSON-RPC error body, `Unexpected error.`; logged by jwt-tenant-auth's `callerOrRefusal` |
+| A valid token, and a POST whose `Content-Type` isn't `application/json` | 415, JSON-RPC error body (code `-32602`) |
 | A stated `Content-Length` over the limit | 413, JSON-RPC error body |
 
 **The scope challenge.** A query needs `<svc>:read` and a mutation
@@ -167,7 +168,8 @@ Handling"), with RFC 6750 section 3
 
 Once the body is read, a request whose `Mcp-Method` header names another
 method than the body's, or whose `Mcp-Name` header names another tool (or
-resource, or task) than the body's, is refused with 400 and a JSON-RPC error
+resource, or task) than the body's, or is sent with a method that names
+none, is refused with 400 and a JSON-RPC error
 body (code `-32602`) before anything runs, in either protocol era. Those
 headers are never used for anything else: the body says what a request is.
 
