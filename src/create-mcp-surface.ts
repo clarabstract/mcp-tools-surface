@@ -51,9 +51,16 @@ interface Access {
   readonly caller: Caller | undefined;
   readonly tenants: readonly string[];
   readonly headers: RequestHeaders;
+  /**
+   * Set when the token check, run again for the tenant a tool call names,
+   * can't vouch for the token itself: the answer to send in place of the
+   * SDK's. The SDK asks for a scope challenge before it answers a call, so
+   * this is always set in time.
+   */
+  instead?: Refusal;
 }
 
-type Resolution = { caller: Caller } | { refused: string } | { failed: true };
+type Resolution = { caller: Caller } | { refused: string };
 
 // The key under which the surface hands one request's Access to its own
 // server factory, inside the SDK's pass-through AuthInfo. Only this surface
@@ -165,7 +172,21 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
     if (typeof tenant !== 'string') return { refused: TENANT_NOT_TEXT };
     const result = await callerOrRefusal(() => tokenCheck.authenticateInTenant(access.headers, tenant), logger, { path: MCP_PATH });
     if (result.ok) return { caller: result.caller };
-    return result.outcome === 'internal' ? { failed: true } : { refused: result.message };
+    if (result.outcome === 'internal') {
+      access.instead = refusal(500, jsonRpcError('internal', MASKED_MESSAGE));
+      return { refused: MASKED_MESSAGE };
+    }
+    // It was valid when the request came in, so it has just expired or its key was withdrawn.
+    if (result.outcome === 'unauthenticated') access.instead = notLoggedIn(result.message, true);
+    return { refused: result.message };
+  }
+
+  /** The 401 with the login challenge. `sent` says whether the request carried any credentials. */
+  function notLoggedIn(message: string, sent: boolean): Refusal {
+    const challenge = sent
+      ? `Bearer error="invalid_token", error_description=${quoted(message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`
+      : loginChallenge;
+    return refusal(401, { error: 'invalid_token', error_description: message }, { 'www-authenticate': challenge });
   }
 
   /** One request's server: every tool, each with the tenant argument. */
@@ -212,7 +233,6 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   }
 
   async function callTool(tool: ToolDefinition, resolution: Resolution, variables: Record<string, unknown>): Promise<ToolResult> {
-    if ('failed' in resolution) return toolError(MASKED_MESSAGE);
     if ('refused' in resolution) return toolError(resolution.refused);
     const result = await runner.execute({
       document: tool.operation.responseDocument,
@@ -237,7 +257,11 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
           const refused = refusedByBody(request.headers, await request.clone().text());
           if (refused) return Response.json(jsonRpcError('badInput', refused), { status: 400 });
         }
-        return handler.fetch(request, requestOptions);
+        const response = await handler.fetch(request, requestOptions);
+        const instead = (requestOptions?.authInfo?.extra?.[ACCESS] as Access | undefined)?.instead;
+        if (!instead) return response;
+        await response.body?.cancel();
+        return new Response(instead.body, { status: instead.status, headers: instead.headers as Record<string, string> });
       },
     },
     {
@@ -266,11 +290,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
           // The one refusal the surface goes past: a tool call can still name the tenant. No caller until it does.
           access = { caller: undefined, tenants: result.tenants, headers };
         } else if (result.outcome === 'unauthenticated') {
-          const challenge =
-            req.headers.authorization === undefined
-              ? loginChallenge
-              : `Bearer error="invalid_token", error_description=${quoted(result.message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`;
-          return refusal(401, { error: 'invalid_token', error_description: result.message }, { 'www-authenticate': challenge });
+          return notLoggedIn(result.message, req.headers.authorization !== undefined);
         } else if (result.outcome === 'internal') {
           return refusal(500, jsonRpcError('internal', MASKED_MESSAGE));
         } else {

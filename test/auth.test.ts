@@ -109,6 +109,42 @@ describe('the token check and the login challenge', () => {
     assert.ok(service.logs.some((l) => JSON.stringify(l).includes('keys exploded')));
   });
 
+  it("answers a tool call 500 or 401, not a tool error, when the check of the tenant it names can't vouch for the token", async () => {
+    const token = await service.token();
+    let executed = 0;
+    const call = async (authenticateInTenant: TestService['tokenCheck']['authenticateInTenant'], era: Record<string, string>, meta: object) => {
+      const server = await service.serve({
+        tokenCheck: { authenticate: (headers) => service.tokenCheck.authenticate(headers), authenticateInTenant },
+        runner: { service: service.runner.service, execute: (request) => (executed++, service.runner.execute(request)) },
+      });
+      return fetch(server.url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...era },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'whoami', arguments: { tenant: tenantA }, ...meta } }),
+      });
+    };
+    const modernMeta = {
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'raw', version: '1' },
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    };
+    for (const [era, meta] of [
+      [{}, {}],
+      [{ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'whoami' }, modernMeta],
+    ] as [Record<string, string>, object][]) {
+      const failed = await call(async () => Promise.reject(new Error('keys exploded')), era, meta);
+      assert.equal(failed.status, 500);
+      assert.equal(failed.headers.get('www-authenticate'), null);
+      assert.deepEqual(await failed.json(), { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Unexpected error.' } });
+      const expired = await call(async () => ({ ok: false, outcome: 'unauthenticated', message: 'The bearer token has expired.' }), era, meta);
+      assert.equal(expired.status, 401);
+      assert.match(expired.headers.get('www-authenticate')!, /^Bearer error="invalid_token", .*resource_metadata=/);
+    }
+    assert.equal(executed, 0, 'nothing ran');
+  });
+
   it('opens no subscription stream on the 2026-07-28 revision: subscriptions/listen is refused at once', async () => {
     const token = await service.token();
     const meta = {

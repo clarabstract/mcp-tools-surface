@@ -118,6 +118,8 @@ tenant from it, even when it holds one.
   another tenant is bad input, a tenant the token doesn't list is not allowed
   (the message reads the same whether or not the tenant exists). This holds
   for a caller in one tenant too: a tenant a call names is never ignored.
+  When that second check can't vouch for the token itself, the answer isn't a
+  tool error: it is the same 500 or 401 a request gets below.
 - Not named: the call runs in the tenant the token check chose for the
   request: the `Tenant-Id` header's, else the token's default, else its only
   tenant. When the token lists tenants but marks no default, and the request
