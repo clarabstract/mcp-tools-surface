@@ -143,8 +143,12 @@ the connection is destroyed once the answer is written.
 | A malformed `Tenant-Id` | 400, JSON-RPC error body (code `-32602`), no challenge |
 | A valid token, and an `Origin` header that isn't the service's own (the origin of `resourceMetadataUrl`) | 403, JSON-RPC error body (code `-32003`), no challenge |
 | The token check throws (issuer keys unreachable) | 500, JSON-RPC error body, `Unexpected error.`; logged by jwt-tenant-auth's `callerOrRefusal` |
+| A valid token, and a `Content-Encoding` other than `identity` | 415 with `Accept-Encoding: identity`, JSON-RPC error body (code `-32602`) |
 | A valid token, and a POST whose `Content-Type` isn't `application/json` | 415, JSON-RPC error body (code `-32602`) |
 | A stated `Content-Length` over the limit | 413, JSON-RPC error body |
+
+A 401's body is at most 1 KiB: a longer message from the token check is
+replaced by a fixed one.
 
 **The scope challenge.** A query needs `<svc>:read` and a mutation
 `<svc>:write`, granted by exactly that name. A tool call without it gets, before
@@ -189,6 +193,8 @@ tenants, so no shared cache may keep it.
   `maxRequestBodySize`), which answers 413; the surface closes the connection
   after that answer. A client still sending may see a reset instead of the
   413. A caller that goes away mid-body is not logged.
+- **Compressed bodies** are refused, so the limit holds for all a body can
+  become: nothing here decompresses one.
 - **Batches:** one JSON-RPC message per request. A JSON array body is refused
   with 400 (code `-32602`) before any of it runs, in either era.
 - **`Expect: 100-continue`:** the surface sends `100 Continue` itself, and

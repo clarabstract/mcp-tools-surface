@@ -90,6 +90,21 @@ describe('the token check and the login challenge', () => {
     assert.equal(ex.status, 200);
   });
 
+  it('keeps the body of a refusal without a valid token to 1 KiB, however long the token check\'s message', async () => {
+    for (const message of ['x'.repeat(5000), 'é'.repeat(600), '"'.repeat(600)]) {
+      const refused = async () => ({ ok: false, outcome: 'unauthenticated', message }) as const;
+      const wordy = await service.serve({ tokenCheck: { authenticate: refused, authenticateInTenant: refused } });
+      for (const headers of [{}, { authorization: 'Bearer x.y.z' }] as Record<string, string>[]) {
+        const res = await fetch(wordy.url, { method: 'POST', headers, body: LIST });
+        assert.equal(res.status, 401);
+        const body = await res.text();
+        assert.ok(Buffer.byteLength(body) <= 1024);
+        assert.equal((JSON.parse(body) as { error: string }).error, 'invalid_token');
+        assert.match(res.headers.get('www-authenticate')!, /^Bearer .*resource_metadata=/);
+      }
+    }
+  });
+
   it('answers 500 with a masked body, and logs, when the token check fails', async () => {
     const failing = await service.serve({
       tokenCheck: {
@@ -285,6 +300,21 @@ describe('the body limit', () => {
   it('serves a body within the limit', async () => {
     const res = await fetch(small.url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: LIST });
     assert.equal(res.status, 200);
+  });
+
+  it('refuses a compressed body after the token check, before reading it, and serves one marked identity', async () => {
+    for (const encoding of ['gzip', 'br', 'deflate', 'zstd', 'identity, gzip']) {
+      const ex = await rawRequest(small.port, postHead({ authorization: `Bearer ${token}`, 'content-encoding': encoding, 'content-length': '100', expect: '100-continue' }));
+      assert.equal(ex.status, 415, encoding);
+      assert.equal(ex.continued, false);
+      assert.ok(ex.closed);
+      assert.equal(ex.headers['accept-encoding'], 'identity');
+      assert.equal((JSON.parse(ex.body) as { error: { code: number } }).error.code, -32602);
+    }
+    const anonymous = await rawRequest(small.port, postHead({ 'content-encoding': 'gzip', 'content-length': '100' }));
+    assert.equal(anonymous.status, 401, 'the token check comes first');
+    const plain = await rawRequest(small.port, postHead({ authorization: `Bearer ${token}`, 'content-encoding': 'identity', 'content-length': String(LIST.length) }), [LIST]);
+    assert.equal(plain.status, 200);
   });
 
   it('is 1 MiB by default', async () => {

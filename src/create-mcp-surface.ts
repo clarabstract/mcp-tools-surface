@@ -74,6 +74,10 @@ const NAME_A_TENANT = `Your token marks no default tenant: name one of your tena
 const TENANT_NOT_TEXT = `The ${TENANT_ARGUMENT} argument must be a tenant ID, as text.`;
 const BATCH_REFUSED = 'Batches are not served: send one JSON-RPC message per request.';
 const NOT_JSON = 'The request body must be JSON, sent as application/json.';
+const COMPRESSED = 'Compressed request bodies are not served: send the body with no Content-Encoding.';
+const NO_VALID_TOKEN = 'The request has no valid bearer token.';
+/** The largest body, in bytes, of a refusal to a request without a valid token. */
+const MAX_UNAUTHENTICATED_BODY_SIZE = 1024;
 const ORIGIN_REFUSED = "Requests from other origins than the service's own are not served.";
 
 /** An HTTP quoted-string (RFC 9110), for a challenge parameter. */
@@ -182,11 +186,14 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   }
 
   /** The 401 with the login challenge. `sent` says whether the request carried any credentials. */
-  function notLoggedIn(message: string, sent: boolean): Refusal {
+  function notLoggedIn(reason: string, sent: boolean): Refusal {
+    // The token check's wording may change, so its length isn't relied on.
+    const body = (description: string) => ({ error: 'invalid_token', error_description: description });
+    const message = Buffer.byteLength(JSON.stringify(body(reason))) <= MAX_UNAUTHENTICATED_BODY_SIZE ? reason : NO_VALID_TOKEN;
     const challenge = sent
       ? `Bearer error="invalid_token", error_description=${quoted(message)}, resource_metadata=${quoted(resourceMetadataUrl)}, scope=${quoted(scopes.join(' '))}`
       : loginChallenge;
-    return refusal(401, { error: 'invalid_token', error_description: message }, { 'www-authenticate': challenge });
+    return refusal(401, body(message), { 'www-authenticate': challenge });
   }
 
   /** One request's server: every tool, each with the tenant argument. */
@@ -299,6 +306,11 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
         // The service serves no pages, so a browser page on any other origin is refused.
         const origin = req.headers.origin;
         if (origin !== undefined && origin !== publicOrigin) return refusal(403, jsonRpcError('notAllowed', ORIGIN_REFUSED));
+        // Nothing here decompresses a body, so the size limit holds for all it can become.
+        const encoding = req.headers['content-encoding'];
+        if (encoding !== undefined && !/^\s*(identity)?\s*$/i.test(encoding)) {
+          return refusal(415, jsonRpcError('badInput', COMPRESSED), { 'accept-encoding': 'identity' });
+        }
         // A POST body that isn't JSON would be refused anyway: refuse it before reading it.
         if (req.method === 'POST' && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
           return refusal(415, jsonRpcError('badInput', NOT_JSON));
