@@ -134,13 +134,24 @@ describe('the token check and the login challenge', () => {
       [{}, {}],
       [{ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'whoami' }, modernMeta],
     ] as [Record<string, string>, object][]) {
-      const failed = await call(async () => Promise.reject(new Error('keys exploded')), era, meta);
+      // Fails once, then would succeed: a second check within the request must not let the call run.
+      let checks = 0;
+      const failed = await call(
+        async (headers, tenant) => {
+          if (++checks === 1) throw new Error('keys exploded');
+          return service.tokenCheck.authenticateInTenant(headers, tenant);
+        },
+        era,
+        meta,
+      );
+      assert.equal(checks, 1, 'one check for the challenge and the call');
       assert.equal(failed.status, 500);
       assert.equal(failed.headers.get('www-authenticate'), null);
       assert.deepEqual(await failed.json(), { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Unexpected error.' } });
       const expired = await call(async () => ({ ok: false, outcome: 'unauthenticated', message: 'The bearer token has expired.' }), era, meta);
       assert.equal(expired.status, 401);
       assert.match(expired.headers.get('www-authenticate')!, /^Bearer error="invalid_token", .*resource_metadata=/);
+      assert.deepEqual(await expired.json(), { error: 'invalid_token', error_description: 'The bearer token has expired.' });
     }
     assert.equal(executed, 0, 'nothing ran');
   });
