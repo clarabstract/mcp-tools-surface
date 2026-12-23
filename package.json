@@ -1,6 +1,6 @@
 {
   "name": "mcp-tools-surface",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "The MCP endpoint of a service: each operation of its GraphQL schema as one MCP tool, over stateless Streamable HTTP, with the token check and scope challenges before any body is read",
   "license": "MIT",
@@ -31,7 +31,7 @@
   },
   "peerDependencies": {
     "graphql": "16.15.0",
-    "graphql-command-runner": "0.2.0",
+    "graphql-command-runner": "0.3.0",
     "graphql-input-json-schema": "0.1.0",
     "jwt-tenant-auth": "0.2.0",
     "node-http-refusal": "0.1.0"

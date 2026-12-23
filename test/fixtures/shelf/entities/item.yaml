@@ -7,6 +7,7 @@ identity:
     Two items are the same when they have the same {properties.title}.
   referred-to-as: >
     By its title: "Dune".
+label: "{properties.title}"
 properties:
   title:
     type: short-text

@@ -7,6 +7,7 @@ identity:
     Two shelves are the same when they have the same {properties.name}.
   referred-to-as: >
     By its name: "Hall".
+label: "{properties.name}"
 properties:
   name:
     type: short-text
