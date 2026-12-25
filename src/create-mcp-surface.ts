@@ -1,11 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isSchema } from 'graphql';
-import { createMcpHandler, fromJsonSchema, McpServer, type AuthInfo, type ScopeChallenge } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, type AuthInfo, type ScopeChallenge } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { OUTCOME_CODES, type Caller, type CommandRunner } from 'graphql-command-runner';
 import { callerOrRefusal, type FailureLogger, type RequestHeaders, type TokenCheck } from 'jwt-tenant-auth';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE, admitRequest, closeConnectionAfterAnswer, headersOf, isBodySizeLimit, type Refusal } from 'node-http-refusal';
-import { defineTools, inputSchemaFor, TENANT_ARGUMENT, toolError, toolResultOf, type ToolDefinition, type ToolResult } from './tools.ts';
+import { defineTools, inputSchemaFor, takesTenant, TENANT_ARGUMENT, toolError, toolResultOf, type ToolDefinition, type ToolResult } from './tools.ts';
 
 export const MCP_PATH = '/mcp';
 
@@ -72,6 +72,7 @@ const MASKED_MESSAGE = 'Unexpected error.';
 
 const NAME_A_TENANT = `Your token marks no default tenant: name one of your tenants in the ${TENANT_ARGUMENT} argument or the Tenant-Id header.`;
 const TENANT_NOT_TEXT = `The ${TENANT_ARGUMENT} argument must be a tenant ID, as text.`;
+const ONE_TENANT = `This tool takes no ${TENANT_ARGUMENT} argument for you: you have one tenant, and calls run in it.`;
 const BATCH_REFUSED = 'Batches are not served: send one JSON-RPC message per request.';
 const NOT_JSON = 'The request body must be JSON, sent as application/json.';
 const COMPRESSED = 'Compressed request bodies are not served: send the body with no Content-Encoding, and no Transfer-Encoding but chunked.';
@@ -196,7 +197,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
     return refusal(401, body(message), { 'www-authenticate': challenge });
   }
 
-  /** One request's server: every tool, each with the tenant argument. */
+  /** One request's server: every tool, each with the tenant argument if the caller has tenants to choose from. */
   function serverFor(authInfo: AuthInfo | undefined): McpServer {
     const access = authInfo?.extra?.[ACCESS] as Access | undefined;
     if (!access) throw new Error('the MCP surface built a server for a request it did not check');
@@ -205,7 +206,7 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
       {
         capabilities: { tools: { listChanged: false } },
         ...(instructions ? { instructions } : {}),
-        // A tool list holds the caller's tenants: no shared cache may keep it.
+        // A tool list can hold the caller's tenants: no shared cache may keep it.
         cacheHints: { 'tools/list': { ttlMs: 0, cacheScope: 'private' }, 'server/discover': { ttlMs: 0, cacheScope: 'private' } },
       },
     );
@@ -221,14 +222,18 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
         tool.operation.name,
         {
           ...(tool.operation.description ? { description: tool.operation.description } : {}),
-          inputSchema: fromJsonSchema<Record<string, unknown>>(inputSchemaFor(tool, access.tenants, access.caller !== undefined) as never),
+          inputSchema: inputSchemaFor(tool, access.tenants, access.caller !== undefined),
           annotations: tool.annotations,
+          // The SDK asks this before it checks the arguments, so a tenant the schema doesn't offer is resolved here too.
           scopeChallenge: async ({ request }) => scopeChallenge(tool, await resolve(argumentsOf(request.params)[TENANT_ARGUMENT])),
         },
         async (args) => {
           try {
-            const { [TENANT_ARGUMENT]: tenant, ...variables } = (args ?? {}) as Record<string, unknown>;
-            return await callTool(tool, await resolve(tenant), variables);
+            const { [TENANT_ARGUMENT]: tenant, ...variables } = args;
+            const resolution = await resolve(tenant);
+            // The token check's refusal says more, so it comes first.
+            if (tenant !== undefined && 'caller' in resolution && !takesTenant(access.tenants, access.caller !== undefined)) return toolError(ONE_TENANT);
+            return await callTool(tool, resolution, variables);
           } catch (error) {
             logger.error('a tool call failed outside the runner', { tool: tool.operation.name, error: errorDetails(error) });
             return toolError(MASKED_MESSAGE);

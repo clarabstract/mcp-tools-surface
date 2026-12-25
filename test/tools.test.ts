@@ -32,17 +32,11 @@ for (const mode of ['legacy', 'modern'] as const) {
       assert.deepEqual(byName.get('markSeen')!.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     });
 
-    it("gives each tool an input schema of the operation's arguments, written out in full, and the tenant argument", async () => {
+    it("gives each tool an input schema of the operation's arguments, written out in full, and nothing else for a caller in one tenant", async () => {
       const client = await clientFor(await service.token());
       const { tools } = await client.listTools();
       const ID = { type: 'string', description: 'An ID: 26 Crockford base32 characters, such as "01jdq8m2k4t9v6x3c5b7n0p2r4".' };
-      for (const tool of tools) {
-        const tenant = tool.inputSchema.properties!['tenant'] as { type: string; examples: string[] };
-        assert.equal(tenant.type, 'string', `${tool.name} takes a tenant, even for a caller in one`);
-        assert.deepEqual(tenant.examples, [tenantA]);
-        assert.ok(!(tool.inputSchema.required ?? []).includes('tenant'));
-        delete tool.inputSchema.properties!['tenant'];
-      }
+      for (const tool of tools) assert.ok(!('tenant' in (tool.inputSchema.properties ?? {})), `${tool.name} takes no tenant`);
       const addItem = tools.find((t) => t.name === 'addItem')!;
       const key = addItem.inputSchema.properties!['idempotencyKey'] as { description?: string };
       delete key.description;

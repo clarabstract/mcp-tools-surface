@@ -1,4 +1,5 @@
 import type { GraphQLSchema } from 'graphql';
+import { fromJsonSchema } from '@modelcontextprotocol/server';
 import type { ExecuteResult, OperationDescription } from 'graphql-command-runner';
 import { describeArguments, type JsonSchema } from 'graphql-input-json-schema';
 
@@ -9,11 +10,15 @@ export interface ToolResult {
   isError?: boolean;
 }
 
+type InputSchema = ReturnType<typeof fromJsonSchema<Record<string, unknown>>>;
+
 /** One operation as a tool, built once at startup. */
 export interface ToolDefinition {
   readonly operation: OperationDescription;
   /** The operation's arguments as JSON Schema, without the tenant argument. */
   readonly inputSchema: JsonSchema;
+  /** `inputSchema` compiled, once: the SDK's validator keeps every schema object it compiles for good. */
+  readonly validate: InputSchema['~standard']['validate'];
   readonly annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean };
 }
 
@@ -51,8 +56,10 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
       continue;
     }
     let inputSchema: JsonSchema;
+    let validate: ToolDefinition['validate'];
     try {
       inputSchema = describeArguments(field, { scalars: { ...SCALAR_WIRE_FORMS } });
+      validate = fromJsonSchema<Record<string, unknown>>(inputSchema as never)['~standard'].validate;
     } catch (error) {
       problems.push(`${operation.name}'s arguments can't be described: ${error instanceof Error ? error.message : String(error)}`);
       continue;
@@ -61,6 +68,7 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
     tools.push({
       operation,
       inputSchema,
+      validate,
       annotations: {
         readOnlyHint: reads,
         destructiveHint: operation.effect === 'DESTRUCTIVE',
@@ -74,12 +82,41 @@ export function defineTools(schema: GraphQLSchema, operations: readonly Operatio
 }
 
 /**
- * The tool's input schema for one request: the operation's arguments, plus an
- * optional tenant argument whose description lists the tenants the token
- * lists. Every tool takes it, so that a tenant a call names is never ignored.
- * `chosen` says whether the request already runs in a tenant without it.
+ * Whether tools take the tenant argument for this caller: when there are
+ * tenants to choose from. `chosen` says whether the request already runs in a
+ * tenant without it. When it doesn't there is a choice to make even with one
+ * tenant listed: another was left out for being listed twice.
  */
-export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[], chosen: boolean): JsonSchema {
+export function takesTenant(tenants: readonly string[], chosen: boolean): boolean {
+  return !chosen || tenants.length > 1;
+}
+
+/**
+ * The tool's input schema for one request, as the SDK takes it. It lists
+ * exactly the operation's arguments, plus the optional tenant argument for a
+ * caller who has it. Its check leaves a tenant argument to the handler,
+ * whether or not it is listed, so the refusal can say what is wrong with it:
+ * the handler must never ignore one.
+ */
+export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[], chosen: boolean): InputSchema {
+  const listed = (takesTenant(tenants, chosen) ? withTenant(tool, tenants, chosen) : tool.inputSchema) as Record<string, unknown>;
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'mcp-tools-surface',
+      jsonSchema: { input: () => listed, output: () => listed },
+      async validate(data) {
+        if (data === null || typeof data !== 'object' || !Object.hasOwn(data, TENANT_ARGUMENT)) return tool.validate(data);
+        const { [TENANT_ARGUMENT]: tenant, ...args } = data as Record<string, unknown>;
+        const result = await tool.validate(args);
+        return result.issues ? result : { value: { ...result.value, [TENANT_ARGUMENT]: tenant } };
+      },
+    },
+  };
+}
+
+/** The operation's arguments plus the tenant argument, whose description lists the caller's tenants. */
+function withTenant(tool: ToolDefinition, tenants: readonly string[], chosen: boolean): JsonSchema {
   const properties = (tool.inputSchema['properties'] ?? {}) as Record<string, unknown>;
   const fallback = chosen
     ? 'Without it the call runs in the tenant the Tenant-Id header names, or else your default one.'

@@ -1,8 +1,9 @@
 // Choosing a tenant over MCP: the tenant argument for a caller in several
-// tenants, the Tenant-Id header, and the two disagreeing.
+// tenants (and only for them), the Tenant-Id header, and the two disagreeing.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { newWireId, parsed, startService, tenantA, tenantB, textOf, type TestService } from './support/service.ts';
+import { ROLES } from './support/cluster.ts';
+import { READ, newWireId, parsed, startService, tenantA, tenantB, textOf, type TestService } from './support/service.ts';
 
 const both = { [tenantA]: ['MEMBER'], [tenantB]: ['MEMBER', 'ADMIN'] };
 
@@ -19,7 +20,20 @@ for (const mode of ['legacy', 'modern'] as const) {
     const whoami = async (client: Awaited<ReturnType<TestService['client']>>, args: Record<string, unknown> = {}) =>
       client.callTool({ name: 'whoami', arguments: args });
 
-    it('gives every tool an optional tenant argument whose description lists the tenants the token lists', async () => {
+    const refusesBadTenants = async (client: Awaited<ReturnType<TestService['client']>>) => {
+      for (const [tenant, message] of [
+        [newWireId(), /^Not allowed: the token does not list the caller in that tenant\.$/],
+        ['junk', /malformed/],
+        [7, /must be a tenant ID, as text/],
+        [null, /must be a tenant ID, as text/],
+      ] as const) {
+        const refused = await whoami(client, { tenant });
+        assert.equal(refused.isError, true, String(tenant));
+        assert.match(textOf(refused), message);
+      }
+    };
+
+    it('gives a caller in several tenants an optional tenant argument on every tool, whose description lists the tenants the token lists', async () => {
       const client = await service.client(await service.token({ tenants: both }), { mode });
       const { tools } = await client.listTools();
       for (const tool of tools) {
@@ -41,10 +55,12 @@ for (const mode of ['legacy', 'modern'] as const) {
       // Only tenant B gives this caller ADMIN.
       assert.equal(parsed(await client.callTool({ name: 'adminReport', arguments: { tenant: tenantB } })), 'all good');
       assert.equal((await client.callTool({ name: 'adminReport', arguments: {} })).isError, true);
-      // Rows written in one tenant are not seen from the other.
-      await client.callTool({ name: 'addShelf', arguments: { name: 'B only', tenant: tenantB } });
-      const shelvesB = parsed(await client.callTool({ name: 'items', arguments: { tenant: tenantB } }));
-      assert.deepEqual(shelvesB, []);
+      // A write lands in the tenant named.
+      const added = await client.callTool({ name: 'addShelf', arguments: { name: `B only ${mode}`, tenant: tenantB } });
+      assert.equal(added.isError, undefined, textOf(added));
+      const superuser = service.db.connect(ROLES.superuser);
+      const rows = await superuser`select tenant_id from shelf where name = ${`B only ${mode}`}`;
+      assert.deepEqual(rows.map((r) => r.tenant_id), [inB.tenantId]);
     });
 
     it('lists tools for a caller in several tenants with no default, and refuses a call that names none as bad input', async () => {
@@ -81,10 +97,18 @@ for (const mode of ['legacy', 'modern'] as const) {
       assert.equal((parsed(await whoami(viaHeader)) as { tenantId: string }).tenantId, lower.tenantId);
     });
 
-    it('refuses a tenant argument the token does not list', async () => {
+    it('refuses a tenant argument that the token does not list, is malformed or is not text', async () => {
       const client = await service.client(await service.token({ tenants: both }), { mode });
-      const result = await whoami(client, { tenant: newWireId() });
-      assert.equal(result.isError, true);
+      await refusesBadTenants(client);
+    });
+
+    it('still checks the other arguments of a call that names a tenant', async () => {
+      const client = await service.client(await service.token({ tenants: both }), { mode });
+      for (const args of [{ name: 'x', zzz: 1 }, { name: 7 }]) {
+        const refused = await client.callTool({ name: 'addShelf', arguments: { ...args, tenant: tenantA } });
+        assert.equal(refused.isError, true);
+        assert.match(textOf(refused), /Input validation error/);
+      }
     });
 
     it('lets a caller in several tenants with no default use the Tenant-Id header instead', async () => {
@@ -105,18 +129,60 @@ for (const mode of ['legacy', 'modern'] as const) {
       assert.equal((await whoami(client, { tenant: twice })).isError, true, 'the tenant listed twice is not listed');
     });
 
-    it('checks a tenant argument sent by a caller in one tenant too, and never ignores it', async () => {
+    it('gives no tenant argument when a tenant is listed twice but the header or a default picks the one left', async () => {
+      const twice = newWireId();
+      const tenants = { [twice]: ['MEMBER'], [twice.toUpperCase()]: ['MEMBER'], [tenantB]: ['MEMBER'] };
+      for (const [defaultTenant, headers] of [[undefined, { 'Tenant-Id': tenantB }], [tenantB, {}]] as const) {
+        const client = await service.client(await service.token({ tenants, defaultTenant }), { mode, headers });
+        const { tools } = await client.listTools();
+        assert.ok(tools.length > 0);
+        assert.ok(tools.every((t) => !('tenant' in (t.inputSchema.properties ?? {}))));
+        assert.equal((await whoami(client)).isError, undefined);
+        assert.equal((await whoami(client, { tenant: twice })).isError, true);
+      }
+    });
+
+    it('gives a caller in one tenant no tenant argument, marked as the default or not, or named in the header', async () => {
+      for (const [defaultTenant, headers] of [[tenantA, {}], [undefined, {}], [undefined, { 'Tenant-Id': tenantA }]] as const) {
+        const client = await service.client(await service.token({ defaultTenant }), { mode, headers });
+        const { tools } = await client.listTools();
+        assert.ok(tools.length > 0);
+        assert.ok(tools.every((t) => !('tenant' in (t.inputSchema.properties ?? {}))));
+        assert.ok((parsed(await whoami(client)) as { tenantId: string }).tenantId);
+      }
+    });
+
+    it('refuses a tenant argument from a caller in one tenant, whichever it names, and runs nothing', async () => {
       const client = await service.client(await service.token(), { mode });
-      const own = parsed(await whoami(client, { tenant: tenantA })) as { tenantId: string };
-      assert.equal(own.tenantId, (parsed(await whoami(client)) as { tenantId: string }).tenantId);
-      const other = await whoami(client, { tenant: newWireId() });
+      const withHeader = await service.client(await service.token(), { mode, headers: { 'Tenant-Id': tenantA } });
+      const superuser = service.db.connect(ROLES.superuser);
+      await refusesBadTenants(client);
+      for (const c of [client, withHeader]) {
+        for (const tenant of [tenantA, tenantA.toUpperCase(), tenantB]) {
+          const refused = await c.callTool({ name: 'addShelf', arguments: { name: `Never ${mode}`, tenant } });
+          assert.equal(refused.isError, true, tenant);
+          if (tenant !== tenantB) assert.match(textOf(refused), /takes no tenant argument for you: you have one tenant/);
+        }
+      }
+      assert.equal(textOf(await whoami(client, { tenant: tenantB })), 'Not allowed: the token does not list the caller in that tenant.');
+      assert.match(textOf(await whoami(withHeader, { tenant: tenantB })), /different tenant/);
+      const [row] = await superuser`select count(*)::int n from shelf where name = ${`Never ${mode}`}`;
+      assert.equal(row!.n, 0);
+    });
+
+    it('challenges a one-tenant caller without the scope who names their own tenant, before the argument is refused', async () => {
+      const statuses: number[] = [];
+      const record: typeof fetch = async (input, init) => {
+        const res = await fetch(input, init);
+        statuses.push(res.status);
+        return res;
+      };
+      const client = await service.client(await service.token({ scopes: [READ] }), { mode, fetch: record });
+      await assert.rejects(client.callTool({ name: 'addShelf', arguments: { name: 'x', tenant: tenantA } }));
+      assert.ok(statuses.includes(403));
+      // Someone else's tenant can't run whatever the scope: a tool error, as for a caller in several.
+      const other = await client.callTool({ name: 'addShelf', arguments: { name: 'x', tenant: tenantB } });
       assert.equal(other.isError, true);
-      assert.equal(textOf(other), 'Not allowed: the token does not list the caller in that tenant.');
-      const malformed = await whoami(client, { tenant: 'junk' });
-      assert.equal(malformed.isError, true);
-      assert.match(textOf(malformed), /malformed/);
-      const notText = await client.callTool({ name: 'whoami', arguments: { tenant: 7 } });
-      assert.equal(notText.isError, true);
     });
   });
 }

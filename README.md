@@ -81,11 +81,12 @@ Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`), `SCALAR_WIRE_FORMS`,
   graphql-input-json-schema, taken from the runner's served schema. The
   framework scalars are strings: `ID` described as 26 Crockford base32
   characters, `Date` with `format: date`, `DateTime` with
-  `format: date-time`, `Decimal` and `Cursor` plain. Every tool also takes
-  the optional `tenant` argument (below). A mutation the schema doesn't declare idempotent also has the
+  `format: date-time`, `Decimal` and `Cursor` plain. For a caller
+  whose token lists more than one tenant, every tool also takes the optional
+  `tenant` argument (below). A mutation the schema doesn't declare idempotent also has the
   optional `idempotencyKey` the runner adds to it. The SDK checks a call's
-  arguments against this schema (unknown arguments included) and refuses a
-  mismatch as a tool error; the runner checks every value again.
+  arguments against this schema (unknown arguments included, but `tenant` is
+  left to the surface) and refuses a mismatch as a tool error; the runner checks every value again.
 - **Hints:** `readOnlyHint` for a query; `destructiveHint` for a mutation
   with `@effect(kind: DESTRUCTIVE)`; `idempotentHint` for a query and for a
   mutation with `@effect(idempotent: true)`.
@@ -105,19 +106,33 @@ Exports: `createMcpSurface`, `MCP_PATH` (`'/mcp'`), `SCALAR_WIRE_FORMS`,
 
 ## The tenant argument
 
-Every tool takes an optional `tenant` argument: a string whose description
-and `examples` list the tenants the token lists. It is not an enum: like the
+For a caller whose token lists more than one tenant, every tool takes an
+optional `tenant` argument: a string whose description and `examples` list
+those tenants. It is not an enum: like the
 `Tenant-Id` header it takes a tenant ID in any case, and the token check
 decides. The list is only for showing the choices; the surface never picks a
-tenant from it, even when it holds one.
+tenant from it.
+
+A caller in one tenant has no such argument: a tool's input schema is exactly
+the operation's arguments. One who sends `tenant` anyway is always refused,
+with a tool error: the token check's own refusal when the tenant isn't
+theirs or is malformed, and for their own tenant a message that the tool takes
+no such argument for them. So a tenant a call names is never ignored. An MCP client that can't set the `Tenant-Id` header loses nothing: the call runs
+in the only tenant there is.
+
+One rare token lists a single usable tenant and still gets the argument: it
+listed another tenant twice in different letter case, which counts as not
+listed, and it marks no default. The one left is never taken as the only
+tenant, so a call has to name it. This holds only when the request has no
+`Tenant-Id` header: with one, the request already runs in that tenant, and
+there is no argument.
 
 - Named: the call runs in that tenant, through jwt-tenant-auth's
   `authenticateInTenant` on the same request's headers (the whole token check
   again). Its refusal is the call's answer, as a tool error, and the call
   never falls back to the request's caller: a malformed ID or a header naming
   another tenant is bad input, a tenant the token doesn't list is not allowed
-  (the message reads the same whether or not the tenant exists). This holds
-  for a caller in one tenant too: a tenant a call names is never ignored.
+  (the message reads the same whether or not the tenant exists).
   When that second check can't vouch for the token itself, the answer isn't a
   tool error: it is the same 500 or 401 a request gets below.
 - Not named: the call runs in the tenant the token check chose for the
@@ -162,7 +177,10 @@ WWW-Authenticate: Bearer error="insufficient_scope", error_description="This too
 This is the SDK's per-tool `scopeChallenge`; the surface resolves the
 caller for the call first (tenant argument included), so the challenge is
 built from the token's own scopes. A call that can't run anyway (no tenant
-chosen, a tenant the token doesn't list) gets its tool error instead.
+chosen, a tenant the token doesn't list) gets its tool error instead. The
+challenge comes before the SDK checks the arguments, so a call with arguments
+that don't fit, a one-tenant caller's own `tenant` included, is challenged
+first if the token lacks the scope.
 Listing tools needs no particular scope.
 
 The forms follow the MCP authorization specification, revision 2026-07-28:
@@ -182,8 +200,8 @@ headers are never used for anything else: the body says what a request is.
 ## Caching
 
 On the 2026-07-28 revision the tool list and `server/discover` carry
-`cacheScope: "private"` and `ttlMs: 0`: a tool list holds the caller's
-tenants, so no shared cache may keep it.
+`cacheScope: "private"` and `ttlMs: 0`: a tool list can hold the
+caller's tenants, so no shared cache may keep it.
 
 ## Limits
 
