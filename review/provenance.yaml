@@ -1,0 +1,115 @@
+# Where each export of the contract came from. See spec-component's
+# SKILL.md, "Provenance record".
+createMcpSurface:
+  origin: specialist
+  specialist: security
+  decision: >-
+    approved; which operations are tools comes from the schema alone, and a service whose own description or tool texts name its admin scope, in any letter case, is refused at the start
+  why: >-
+    a chat client would read the scope's name there and could ask for it, so never adding it isn't enough
+  checked:
+    - spec/api.draft.d.ts
+    - spec/conventions/sign-in-and-roles-conditions.md
+    - spec/contracts/graphql-command-runner/api.d.ts
+  date: 2026-12-26
+CallerInTenant:
+  origin: specialist
+  specialist: security
+  decision: >-
+    approved; bound to the request's checked token, never shows the token or its claims, never rejects, and gives no caller once the request has ended
+  why: >-
+    the token check then decides about every tenant a call names
+  checked:
+    - spec/api.draft.d.ts
+    - spec/contracts/jwt-tenant-auth/api.d.ts
+    - spec/conventions/less-machinery-conditions.md
+  date: 2026-12-26
+McpHostDecision:
+  origin: specialist
+  specialist: security
+  decision: >-
+    approved; a caller, a valid token with no tenant chosen, or a refusal, and a refusal comes with no way to get a caller
+  why: >-
+    a surface that mishandles a refusal has nothing to run with
+  checked:
+    - spec/api.draft.d.ts
+    - spec/conventions/less-machinery-conditions.md
+  date: 2026-12-26
+McpSurface:
+  origin: own
+  title: Chat shows tools the sign-in isn't allowed to use yet
+  gets: >
+    Someone who let Claude only read can still ask it to add
+    something. The call stops with a request for the write permission,
+    and they can grant it there and then.
+  costs: >
+    Claude may offer to do something and then need another sign-in
+    step first. How each chat app shows that step is up to the app,
+    and one that doesn't support it just shows an error.
+  alternative:
+    text: Tools the sign-in has no permission for are left out of the list.
+    gets: Claude never offers something it then can't do.
+    costs: >
+      Someone who let Claude only read is never told that adding is
+      possible, and has to disconnect and connect again to get it.
+  added: >-
+    a tool is shown whether or not the sign-in has the scope it needs;
+    a request whose header names a tenant is shown that tenant's tools
+    only; a tool a caller's roles don't show can still be run by
+    someone with the admin scope whose role allows it; the order in
+    which a call is refused; the HTTP statuses and codes for what it
+    can't take; the protocol revisions; a failure is handed to the
+    host to log; a client that doesn't accept both answer formats is
+    refused; the server's version is always 1; how scalars look in an
+    input schema; a result is one text block, and which outcomes are
+    marked as errors; the tenant argument lists each group's ID with
+    its name as a label, and gives no label to a name that breaks the
+    token check's rule or looks like an ID; the argument is taken even
+    where a tool doesn't list it; a caller in another tenant than the
+    one named is a failure; the media type of an answer in each
+    revision; subscriptions are refused; no answer may be stored
+  specialist-review:
+    specialist: security
+    outcome: agrees
+    why: >-
+      the access, tenant, scope and cache parts are worded as security
+      ruled, its later rulings on who logs a failure and on the Accept
+      header included
+    checked:
+      - spec/api.draft.d.ts
+      - spec/conventions/security-conditions.md
+      - spec/conventions/less-machinery-conditions.md
+      - spec/conventions/sign-in-and-roles-conditions.md
+      - spec/conventions/tenancy-conditions.md
+      - spec/contracts/jwt-tenant-auth/api.d.ts
+    date: 2026-12-26
+answerMcpRefusal:
+  origin: specialist
+  specialist: security
+  decision: >-
+    approved; the 401 points at the metadata and names no scope, its body is at most 1 KiB, no other refusal has a challenge, and none lists the tenants
+  why: >-
+    a stranger then learns nothing of the service's name, and a client still finds the scopes in the metadata
+  checked:
+    - spec/api.draft.d.ts
+    - spec/conventions/security-conditions.md
+    - spec/contracts/jwt-tenant-auth/api.d.ts
+  date: 2026-12-26
+finding:failure-log-unlike-host:
+  origin: own
+  of: Zp5mgjzq3rL16MGd
+  specialist-review:
+    specialist: security
+    outcome: needs-approval
+    decision: upheld; this package logs nothing and takes no logger; once its answer is written or cut off, handle rejects with what was thrown, and the host logs it once in its own form
+    why: the host's record holds no error message and nothing of the request, and one form in one place is safer than a second logger
+    date: 2026-12-26
+finding:accept-rule-unsaid:
+  origin: own
+  of: 2nuED7we0u4-3GlG
+  specialist-review:
+    specialist: security
+    outcome: needs-approval
+    decision: upheld; in every revision, before the body is read, 406 unless Accept names both application/json and text/event-stream written out; wildcards and no header don't pass
+    why: it can be decided from the headers, and the stricter rule is the safe side
+    date: 2026-12-26

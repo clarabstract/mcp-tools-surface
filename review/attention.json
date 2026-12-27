@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "reviewer": "clara",
+  "skill": "spec-component",
+  "scope": "mcp-tools-surface",
+  "rated": "2026-12-26",
+  "items": {
+    "createMcpSurface": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security approved it; the other refusals and the body default follow the requirement and a called contract"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Decided by a specialist that decides alone"
+        },
+        "impact": {
+          "value": "high",
+          "why": "Decides what a chat client can reach"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Covered by the security specialist, which decides alone"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    },
+    "CallerInTenant": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security approved it; its refusals are as the token check contract gives them"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Decided by a specialist that decides alone"
+        },
+        "impact": {
+          "value": "high",
+          "why": "Decides who may run in a tenant"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Covered by the security specialist, which decides alone"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    },
+    "McpHostDecision": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security approved the three kinds of decision"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Decided by a specialist that decides alone"
+        },
+        "impact": {
+          "value": "high",
+          "why": "A mishandled refusal could run a call"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Covered by the security specialist, which decides alone"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    },
+    "McpSurface": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "Requirements give the tools and listing by role; scope-blind listing, revisions, answer and result forms are added"
+        },
+        "uncertainty": {
+          "value": "medium",
+          "why": "Listing tools the sign-in cannot yet use has a real alternative, and open findings touch the revisions and Accept wording"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A public contract that decides what people see in chat; changeable while the service is young"
+        },
+        "leverage": {
+          "value": "high",
+          "why": "Decides what people see and can do from a chat app"
+        }
+      },
+      "specialist": null,
+      "level": "review",
+      "route": "reviewer",
+      "step": 3
+    },
+    "answerMcpRefusal": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "why": "Security approved the challenge, body limit and what refusals reveal"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Decided by a specialist that decides alone"
+        },
+        "impact": {
+          "value": "high",
+          "why": "Answers strangers with no valid token"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Covered by the security specialist, which decides alone"
+        }
+      },
+      "specialist": null,
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    }
+  }
+}
