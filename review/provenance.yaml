@@ -8,7 +8,7 @@ createMcpSurface:
   why: >-
     a chat client would read the scope's name there and could ask for it, so never adding it isn't enough
   checked:
-    - spec/api.draft.d.ts
+    - spec/api.d.ts
     - spec/conventions/sign-in-and-roles-conditions.md
     - spec/contracts/graphql-command-runner/api.d.ts
   date: 2026-12-26
@@ -20,7 +20,7 @@ CallerInTenant:
   why: >-
     the token check then decides about every tenant a call names
   checked:
-    - spec/api.draft.d.ts
+    - spec/api.d.ts
     - spec/contracts/jwt-tenant-auth/api.d.ts
     - spec/conventions/less-machinery-conditions.md
   date: 2026-12-26
@@ -32,7 +32,7 @@ McpHostDecision:
   why: >-
     a surface that mishandles a refusal has nothing to run with
   checked:
-    - spec/api.draft.d.ts
+    - spec/api.d.ts
     - spec/conventions/less-machinery-conditions.md
   date: 2026-12-26
 McpSurface:
@@ -76,7 +76,7 @@ McpSurface:
       ruled, its later rulings on who logs a failure and on the Accept
       header included
     checked:
-      - spec/api.draft.d.ts
+      - spec/api.d.ts
       - spec/conventions/security-conditions.md
       - spec/conventions/less-machinery-conditions.md
       - spec/conventions/sign-in-and-roles-conditions.md
@@ -91,7 +91,7 @@ answerMcpRefusal:
   why: >-
     a stranger then learns nothing of the service's name, and a client still finds the scopes in the metadata
   checked:
-    - spec/api.draft.d.ts
+    - spec/api.d.ts
     - spec/conventions/security-conditions.md
     - spec/contracts/jwt-tenant-auth/api.d.ts
   date: 2026-12-26
