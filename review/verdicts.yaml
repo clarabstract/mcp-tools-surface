@@ -1,0 +1,6 @@
+# The reviewer's last verdict on each item, kept by commit-records.mjs from
+# review/answers.yaml, where they are taken out once they're applied.
+verdicts:
+  - note: McpSurface
+    verdict: accept
+    verdict-of: dmsE1MhfQIwahAvE

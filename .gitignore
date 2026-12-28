@@ -13,3 +13,4 @@ review/*
 !review/attention.json
 !review/ticks.yaml
 findings/
+!review/verdicts.yaml

@@ -3,7 +3,7 @@
   "reviewer": "clara",
   "skill": "spec-component",
   "scope": "mcp-tools-surface",
-  "rated": "2026-12-26",
+  "rated": "2026-12-28T02:49:52Z",
   "items": {
     "createMcpSurface": {
       "factors": {
@@ -28,7 +28,8 @@
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
-      "step": 1
+      "step": 1,
+      "of": "uHz7HpQbbwMI-G8b"
     },
     "CallerInTenant": {
       "factors": {
@@ -53,7 +54,8 @@
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
-      "step": 1
+      "step": 1,
+      "of": "mKbhwgZFhvHhyH2I"
     },
     "McpHostDecision": {
       "factors": {
@@ -78,7 +80,8 @@
       "specialist": null,
       "level": "skip",
       "route": "reviewer",
-      "step": 1
+      "step": 1,
+      "of": "zLXCGQs7uJUvjnQc"
     },
     "McpSurface": {
       "factors": {
@@ -103,22 +106,24 @@
       "specialist": null,
       "level": "review",
       "route": "reviewer",
-      "step": 3
+      "step": 3,
+      "of": "zqLDTOC2euscwlTj"
     },
     "answerMcpRefusal": {
       "factors": {
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "Security approved the challenge, body limit and what refusals reveal"
+          "date": "2026-12-27",
+          "why": "approved; the 401 names no scope, at most 1 KiB; no other refusal has a challenge or lists tenants; an empty `Authorization` header counts as sent, its value never read"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Decided by a specialist that decides alone"
+          "why": "Only presence is tested, the text says so outright and says what it lets the host do"
         },
         "impact": {
-          "value": "high",
-          "why": "Answers strangers with no valid token"
+          "value": "low",
+          "why": "The added part changes only whether a refusal names an invalid token; easy to change"
         },
         "leverage": {
           "value": "low",
@@ -126,6 +131,7 @@
         }
       },
       "specialist": null,
+      "of": "9HRm77Xt8l5vG1jc",
       "level": "skip",
       "route": "reviewer",
       "step": 1

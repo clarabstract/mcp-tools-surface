@@ -87,14 +87,16 @@ answerMcpRefusal:
   origin: specialist
   specialist: security
   decision: >-
-    approved; the 401 points at the metadata and names no scope, its body is at most 1 KiB, no other refusal has a challenge, and none lists the tenants
+    approved; the 401 names no scope, at most 1 KiB; no other refusal has a challenge or lists tenants; an empty `Authorization` header counts as sent, its value never read
   why: >-
-    a stranger then learns nothing of the service's name, and a client still finds the scopes in the metadata
+    a stranger then learns nothing of the service's name, and a client still finds the scopes in the metadata; whether the header was sent is something the client already knows, and the host can keep the token from every surface
   checked:
     - spec/api.d.ts
     - spec/conventions/security-conditions.md
+    - spec/conventions/sign-in-and-roles-conditions.md
+    - spec/conventions/less-machinery-conditions.md
     - spec/contracts/jwt-tenant-auth/api.d.ts
-  date: 2026-12-26
+  date: 2026-12-27
 finding:failure-log-unlike-host:
   origin: own
   of: Zp5mgjzq3rL16MGd
