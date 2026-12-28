@@ -397,7 +397,10 @@ export interface McpSurface {
  * client takes the scopes from the metadata, so the answer shows
  * nothing of the service but its public address. When the request has
  * an `Authorization` header, it also has `error="invalid_token"` and
- * an `error_description`, in the form `McpSurface` gives. The body is
+ * an `error_description`, in the form `McpSurface` gives. A header
+ * with an empty value counts as sent, like any other: only whether
+ * it's there matters, and its value is never read. So the host can
+ * empty the header before it hands the request on. The body is
  * JSON, with `error`, always `invalid_token`, and
  * `error_description`. It is at most 1 KiB: a message that would make
  * it longer is replaced by `A valid bearer token is required.`

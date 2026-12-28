@@ -18,4 +18,8 @@ approved contract, stop and say the contract has to change first.
   treat it as a behaviour change.
 - If the code already does something the contract doesn't say, tell the
   person. Don't quietly change either one to match.
+- Commit by naming the files, never with `git commit -a` or
+  `git add -A`, and never a file in `review/`: those can describe
+  weaknesses that are still open. Only that skill's
+  `commit-records.mjs` commits them.
 <!-- spec-component change rule: end -->
