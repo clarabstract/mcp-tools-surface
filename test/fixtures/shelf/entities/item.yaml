@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
 entity: item
 description: >
   A book or film a household keeps, for the MCP surface's tests.

@@ -1,5 +1,6 @@
 // HTTP over a raw socket, to see exactly what the server sends and when it
 // closes the connection.
+import http2 from 'node:http2';
 import net from 'node:net';
 
 export interface RawExchange {
@@ -53,4 +54,48 @@ export async function rawRequest(port: number, head: string, body: (string | Buf
 export function postHead(headers: Record<string, string>): string {
   const lines = Object.entries({ host: 'localhost', 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers });
   return ['POST /mcp HTTP/1.1', ...lines.map(([k, v]) => `${k}: ${v}`)].join('\r\n');
+}
+
+export interface Http2Request {
+  readonly headers?: Record<string, string | string[]>;
+  readonly body?: string;
+  /** Whether the body ends after `body`. Default: true. */
+  readonly end?: boolean;
+}
+
+export interface Http2Exchange {
+  readonly status: number;
+  readonly headers: http2.IncomingHttpHeaders;
+  readonly body: string;
+  readonly continued: boolean;
+}
+
+/** Sends each request as a POST to /mcp, one after the other on one HTTP/2 session, and waits for its stream to close. */
+export async function http2Request(port: number, requests: readonly Http2Request[]): Promise<Http2Exchange[]> {
+  const session = http2.connect(`http://127.0.0.1:${port}`);
+  session.on('error', () => {});
+  const answers: Http2Exchange[] = [];
+  try {
+    for (const { headers = {}, body = '', end = true } of requests) {
+      const stream = session.request({ ':path': '/mcp', ':method': 'POST', 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, { endStream: false });
+      let continued = false;
+      let received: http2.IncomingHttpHeaders = {};
+      let text = '';
+      stream.on('continue', () => (continued = true));
+      stream.on('response', (response) => (received = response));
+      stream.setEncoding('utf8').on('data', (chunk) => (text += chunk));
+      stream.on('error', () => {});
+      stream.write(body);
+      if (end) stream.end();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the stream stayed open')), 3000);
+        stream.on('close', () => (clearTimeout(timer), resolve()));
+      });
+      answers.push({ status: Number(received[':status']), headers: received, body: text, continued });
+    }
+    if (session.closed || session.destroyed) throw new Error('the session closed');
+  } finally {
+    session.destroy();
+  }
+  return answers;
 }

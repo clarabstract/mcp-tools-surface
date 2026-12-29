@@ -102,6 +102,15 @@ export const handlers: Record<string, Handler> = {
     const [row] = await tx`select current_setting('app.tenant_id') t, current_setting('app.user_id') u, current_setting('app.roles') r`;
     return { tenantId: row!.t, userId: row!.u, roles: row!.r };
   },
+  digest() {
+    return 'three books';
+  },
+  guestBook() {
+    return 'welcome';
+  },
+  echo({ args }) {
+    return JSON.stringify(args);
+  },
   adminReport() {
     return 'all good';
   },

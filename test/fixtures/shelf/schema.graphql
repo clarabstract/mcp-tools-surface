@@ -7,14 +7,29 @@ schema {
 }
 
 enum Role {
-  MEMBER
+  """Lives in the household."""
+  MEMBER @chat
+
+  """Visits it."""
+  GUEST @chat
+
+  """Asks through a chat client only."""
+  CHAT
+
+  """Runs the household. Never marked for chat."""
   ADMIN
 }
 
 enum Kind {
+  """Something to read."""
   BOOK
+
+  """Something to watch."""
   FILM
 }
+
+"""The number under a barcode."""
+scalar Barcode
 
 type Shelf @spec(path: "entities.shelf") {
   id: ID!
@@ -52,7 +67,28 @@ type Query {
   item(id: ID!): Item @allow(roles: [MEMBER, ADMIN])
 
   """Who the database sees as the caller."""
-  whoami: Caller! @allow(roles: [MEMBER, ADMIN])
+  whoami: Caller! @allow(roles: [MEMBER, GUEST, CHAT, ADMIN])
+
+  """Allows the framework's own chat role and no other."""
+  digest: String! @allow(roles: [CHAT])
+
+  """What a guest may see of the household."""
+  guestBook: String! @allow(roles: [GUEST, ADMIN])
+
+  """Takes a value of each scalar, and says what the handler saw."""
+  echo(
+    """The item meant."""
+    id: ID!
+    plainId: ID
+    day: Date
+    at: DateTime
+    amount: Decimal
+    """The most to pay."""
+    most: Decimal!
+    code: Barcode
+    after: Cursor
+    kind: Kind = BOOK
+  ): String! @allow(roles: [MEMBER])
 
   """Only admins may call it."""
   adminReport: String @allow(roles: [ADMIN])

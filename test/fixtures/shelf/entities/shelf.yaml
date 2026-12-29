@@ -1,4 +1,4 @@
-format: https://github.com/clarabstract/spec-component/blob/v0.3/references/entity-spec-format.md
+format: https://github.com/clarabstract/spec-component/blob/v0.7/references/entity-spec-format.md
 entity: shelf
 description: >
   A shelf in a household, for the MCP surface's tests.

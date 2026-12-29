@@ -1,164 +1,140 @@
-import type { GraphQLSchema } from 'graphql';
-import { fromJsonSchema } from '@modelcontextprotocol/server';
-import type { ExecuteResult, OperationDescription } from 'graphql-command-runner';
+import { isEnumType, isInputObjectType, getNamedType, isScalarType, isSpecifiedScalarType, type GraphQLInputType, type GraphQLSchema } from 'graphql';
+import { fromJsonSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/server';
+import { addFormats, Ajv, AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
+import type { ExecuteResult, OperationDescription, ServiceDescription } from 'graphql-command-runner';
 import { describeArguments, type JsonSchema } from 'graphql-input-json-schema';
-
-/** What a tool call answers: the MCP `CallToolResult` this surface builds. */
-export interface ToolResult {
-  [key: string]: unknown;
-  content: { type: 'text'; text: string }[];
-  isError?: boolean;
-}
-
-type InputSchema = ReturnType<typeof fromJsonSchema<Record<string, unknown>>>;
 
 /** One operation as a tool, built once at startup. */
 export interface ToolDefinition {
   readonly operation: OperationDescription;
   /** The operation's arguments as JSON Schema, without the tenant argument. */
   readonly inputSchema: JsonSchema;
-  /** `inputSchema` compiled, once: the SDK's validator keeps every schema object it compiles for good. */
-  readonly validate: InputSchema['~standard']['validate'];
+  /** The first thing wrong with a call's arguments, tenant argument aside, or undefined. The schema is compiled once: the validator keeps every one it compiles for good. */
+  readonly misfit: (args: Record<string, unknown>) => Promise<string | undefined>;
   readonly annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean };
 }
 
 /**
- * The framework scalars' wire forms, as JSON Schema. The runner checks every
- * value again; these tell a client what to send.
+ * Where a scalar says its form in words. A description of the argument's own
+ * would replace the scalar's, so the form goes under this name first and is
+ * put after whatever description there is.
  */
-export const SCALAR_WIRE_FORMS: Readonly<Record<string, JsonSchema>> = Object.freeze({
-  ID: { type: 'string', description: 'An ID: 26 Crockford base32 characters, such as "01jdq8m2k4t9v6x3c5b7n0p2r4".' },
-  Date: { type: 'string', format: 'date', description: 'A date, YYYY-MM-DD.' },
-  DateTime: { type: 'string', format: 'date-time', description: 'An RFC 3339 timestamp with an offset.' },
-  Decimal: { type: 'string', description: 'A plain decimal number written as a string, with no exponent, such as "12.50".' },
-  Cursor: { type: 'string' },
-});
+const FORM = 'x-form';
 
-/** The name of the argument a tool call names its tenant in. */
-export const TENANT_ARGUMENT = 'tenant';
+/** The framework's scalars that say more than that they are text. The runner checks every value again; these tell a client what to send. */
+const SCALAR_FORMS: Readonly<Record<string, JsonSchema>> = {
+  ID: { type: 'string', [FORM]: 'An ID: 26 Crockford base32 characters, such as "01jdq8m2k4t9v6x3c5b7n0p2r4".' },
+  Date: { type: 'string', format: 'date' },
+  DateTime: { type: 'string', format: 'date-time' },
+  Decimal: { type: 'string', [FORM]: 'A plain decimal number written as a string, with no exponent, such as "12.50".' },
+};
+
+/** Every scalar GraphQL doesn't define itself is a string, the service's own included. */
+function scalarsOf(schema: GraphQLSchema): Record<string, JsonSchema> {
+  const custom = Object.values(schema.getTypeMap()).filter((type) => isScalarType(type) && !isSpecifiedScalarType(type));
+  return { ...Object.fromEntries(custom.map(({ name }) => [name, { type: 'string' }])), ...SCALAR_FORMS };
+}
+
+/** Puts each scalar's form into its description, at any depth. */
+function withForms(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withForms);
+  if (typeof value !== 'object' || value === null) return value;
+  const { [FORM]: form, ...rest } = Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withForms(entry)]));
+  return typeof form === 'string' ? { ...rest, description: [rest['description'], form].filter(Boolean).join('\n\n') } : rest;
+}
+
+/** Every text in `value`, names of properties included. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).flatMap(([key, entry]) => [key, ...textsIn(entry)]);
+}
+
+/** The descriptions of the enum values an argument can hold, which its JSON Schema leaves out. `seen` ends a type that contains itself. */
+function enumValueTexts(given: GraphQLInputType, seen = new Set<unknown>()): string[] {
+  const type = getNamedType(given);
+  if (seen.has(type)) return [];
+  seen.add(type);
+  if (isEnumType(type)) return type.getValues().map(({ description }) => description ?? '');
+  return isInputObjectType(type) ? Object.values(type.getFields()).flatMap((field) => enumValueTexts(field.type, seen)) : [];
+}
+
+/** The names of the roles that make an operation that allows them a tool: `CHAT`, and those the schema marks for chat. */
+export function chatRolesOf({ roles }: ServiceDescription): ReadonlySet<string> {
+  return new Set(['CHAT', ...roles.filter(({ chat }) => chat).map(({ name }) => name)]);
+}
 
 /**
- * Every operation as a tool. Throws, naming the operation, when one's
- * arguments can't be described (an unknown scalar, a recursive input type).
+ * Every operation that is a tool, in the service's order. What stops one from
+ * being served goes to `problems`: arguments that can't be written out, or a
+ * text for which `namesAdminScope` holds.
  */
-export function defineTools(schema: GraphQLSchema, operations: readonly OperationDescription[]): ToolDefinition[] {
-  const problems: string[] = [];
-  const tools: ToolDefinition[] = [];
-  for (const operation of operations) {
-    const root = operation.kind === 'query' ? schema.getQueryType() : schema.getMutationType();
-    const field = root?.getFields()[operation.name];
-    if (!field) {
-      problems.push(`${operation.name} is not a field of the schema's ${operation.kind} type`);
-      continue;
-    }
-    if (field.args.some((arg) => arg.name === TENANT_ARGUMENT)) {
-      problems.push(`${operation.name} has an argument named ${TENANT_ARGUMENT}, which the surface keeps for the tenant`);
-      continue;
-    }
-    let inputSchema: JsonSchema;
-    let validate: ToolDefinition['validate'];
-    try {
-      inputSchema = describeArguments(field, { scalars: { ...SCALAR_WIRE_FORMS } });
-      validate = fromJsonSchema<Record<string, unknown>>(inputSchema as never)['~standard'].validate;
-    } catch (error) {
-      problems.push(`${operation.name}'s arguments can't be described: ${error instanceof Error ? error.message : String(error)}`);
-      continue;
-    }
-    const reads = operation.kind === 'query';
-    tools.push({
-      operation,
-      inputSchema,
-      validate,
-      annotations: {
-        readOnlyHint: reads,
-        destructiveHint: operation.effect === 'DESTRUCTIVE',
-        // A read can always be repeated; a mutation only when the schema says so.
-        idempotentHint: reads || operation.idempotent,
-      },
+export function defineTools({ schema, operations }: ServiceDescription, chatRoles: ReadonlySet<string>, namesAdminScope: (text: string) => boolean, problems: string[]): ToolDefinition[] {
+  const scalars = scalarsOf(schema);
+  // As the SDK's own default, but it stops at the first error: that one collects them all, and a body can hold a hundred thousand.
+  const ajv = new Ajv({ strict: false, validateSchema: false, allErrors: false });
+  addFormats(ajv);
+  const validator = new AjvJsonSchemaValidator(ajv);
+  return operations
+    .filter(({ roles }) => roles.some((role) => chatRoles.has(role)))
+    .flatMap((operation) => {
+      const { name, kind, description, effect, idempotent } = operation;
+      const reads = kind === 'query';
+      const field = (reads ? schema.getQueryType() : schema.getMutationType())?.getFields()[name];
+      if (!field) {
+        problems.push(`${name} is not a field of the schema's ${kind} type`);
+        return [];
+      }
+      let inputSchema: JsonSchema;
+      let validate: ReturnType<typeof fromJsonSchema>['~standard']['validate'];
+      try {
+        inputSchema = withForms(describeArguments(field, { scalars })) as JsonSchema;
+        validate = fromJsonSchema(inputSchema, validator)['~standard'].validate;
+      } catch (error) {
+        problems.push(`${name}'s arguments can't be written out: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      }
+      const texts = [name, description ?? '', ...textsIn(inputSchema), ...field.args.flatMap(({ type }) => enumValueTexts(type))];
+      if (texts.some(namesAdminScope)) {
+        problems.push(`${name}'s name, description or input schema names the service's admin scope, which a chat client would read there`);
+      }
+      return [
+        {
+          operation,
+          inputSchema,
+          misfit: async (args) => (await validate(args)).issues?.map(({ message }) => message).join('; '),
+          // A read can always be repeated; a mutation only when the schema says so.
+          annotations: { readOnlyHint: reads, destructiveHint: !reads && effect === 'DESTRUCTIVE', idempotentHint: reads || idempotent },
+        },
+      ];
     });
-  }
-  if (problems.length) throw new TypeError(`The MCP surface can't start:\n${problems.map((p) => `- ${p}`).join('\n')}`);
-  return tools;
 }
 
-/**
- * Whether tools take the tenant argument for this caller: when there are
- * tenants to choose from. `chosen` says whether the request already runs in a
- * tenant without it. When it doesn't there is a choice to make even with one
- * tenant listed: another was left out for being listed twice.
- */
-export function takesTenant(tenants: readonly string[], chosen: boolean): boolean {
-  return !chosen || tenants.length > 1;
+/** A tool as `tools/list` gives it, with the tenant argument when there is one. */
+export function listed({ operation: { name, description }, inputSchema, annotations }: ToolDefinition, tenantArgument: JsonSchema | undefined): Tool {
+  const schema = tenantArgument ? { ...inputSchema, properties: { ...(inputSchema['properties'] as JsonSchema), tenant: tenantArgument } } : inputSchema;
+  return { name, ...(description ? { description } : {}), inputSchema: schema as Tool['inputSchema'], annotations };
 }
 
-/**
- * The tool's input schema for one request, as the SDK takes it. It lists
- * exactly the operation's arguments, plus the optional tenant argument for a
- * caller who has it. Its check leaves a tenant argument to the handler,
- * whether or not it is listed, so the refusal can say what is wrong with it:
- * the handler must never ignore one.
- */
-export function inputSchemaFor(tool: ToolDefinition, tenants: readonly string[], chosen: boolean): InputSchema {
-  const listed = (takesTenant(tenants, chosen) ? withTenant(tool, tenants, chosen) : tool.inputSchema) as Record<string, unknown>;
-  return {
-    '~standard': {
-      version: 1,
-      vendor: 'mcp-tools-surface',
-      jsonSchema: { input: () => listed, output: () => listed },
-      async validate(data) {
-        if (data === null || typeof data !== 'object' || !Object.hasOwn(data, TENANT_ARGUMENT)) return tool.validate(data);
-        const { [TENANT_ARGUMENT]: tenant, ...args } = data as Record<string, unknown>;
-        const result = await tool.validate(args);
-        return result.issues ? result : { value: { ...result.value, [TENANT_ARGUMENT]: tenant } };
-      },
-    },
-  };
+function textResult(text: string, isError: boolean): CallToolResult {
+  // JSON.stringify gives undefined for what isn't JSON, and the runner's results always are.
+  if (typeof text !== 'string') throw new TypeError('execute gave something that is not a result of the runner');
+  return { content: [{ type: 'text', text }], ...(isError ? { isError } : {}) };
 }
 
-/** The operation's arguments plus the tenant argument, whose description lists the caller's tenants. */
-function withTenant(tool: ToolDefinition, tenants: readonly string[], chosen: boolean): JsonSchema {
-  const properties = (tool.inputSchema['properties'] ?? {}) as Record<string, unknown>;
-  const fallback = chosen
-    ? 'Without it the call runs in the tenant the Tenant-Id header names, or else your default one.'
-    : 'Your token marks no default tenant, so name one here or in the Tenant-Id header.';
-  return {
-    ...tool.inputSchema,
-    properties: {
-      ...properties,
-      // Not an enum: the token check reads a tenant ID in any case, as it does
-      // from the Tenant-Id header, and refuses one that isn't the caller's.
-      [TENANT_ARGUMENT]: {
-        type: 'string',
-        examples: [...tenants],
-        description: `The tenant to run in, one of yours: ${tenants.join(', ')}. ${fallback}`,
-      },
-    },
-  };
+/** A refused or failed tool call: an MCP tool error with `message`. */
+export function toolError(message: string): CallToolResult {
+  return textResult(message, true);
 }
 
-function text(value: string, isError: boolean): ToolResult {
-  return isError ? { content: [{ type: 'text', text: value }], isError: true } : { content: [{ type: 'text', text: value }] };
-}
-
-/** A refused or failed tool call: an MCP tool error carrying `message`. */
-export function toolError(message: string): ToolResult {
-  return text(message, true);
-}
-
-/**
- * The tool result for how the runner says a call ended: its `result` as JSON
- * text, every link already a bare ID; a declared error as a tool error holding
- * the whole result, so the error's type name and fields are there; a record
- * that wasn't found as a tool error holding the framework's NotFound; any
- * other outcome as a tool error with the runner's message.
- */
-export function toolResultOf(result: ExecuteResult): ToolResult {
+/** The tool result for how the runner says a call ended. */
+export function toolResultOf(result: Exclude<ExecuteResult, { outcome: 'missingScope' }>): CallToolResult {
   switch (result.outcome) {
     case 'ok':
-      return text(JSON.stringify(result.result), false);
+      return textResult(JSON.stringify(result.result), false);
     case 'notFound':
     case 'declaredError':
-      return text(JSON.stringify(result.result ?? result.errors[0]), true);
+      return textResult(JSON.stringify(result.result ?? result.errors[0]), true);
     default:
       return toolError(result.message);
   }
