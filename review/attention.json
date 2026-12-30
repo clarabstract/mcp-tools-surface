@@ -3,22 +3,104 @@
   "reviewer": "clara",
   "skill": "spec-component",
   "scope": "mcp-tools-surface",
-  "rated": "2026-12-28T02:49:52Z",
+  "rated": "2026-12-30T16:16:09.322Z",
   "items": {
+    "readSkills": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "own",
+          "why": "The plan and security cover files-and-nothing-else and the checks, her words the npm packages. Added and not put to her: no warning for a file SKILL.md names but files omits"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "The plan has only listed files handed out and security agrees with the refusals; a warning for unlisted files could be added later"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A SKILL.md can point at a file the author forgot to list, noticed only when a chat fails to get it; fixed by listing it and redeploying"
+        },
+        "leverage": {
+          "value": "high",
+          "why": "What a skill author is told, and what a package may hold, is usability of the author's own work"
+        }
+      },
+      "specialist": null,
+      "of": "wWCAOIY8sw-ydoEV",
+      "level": "maybe",
+      "route": "reviewer",
+      "step": 4
+    },
     "createMcpSurface": {
       "factors": {
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "Security approved it; the other refusals and the body default follow the requirement and a called contract"
+          "date": "2026-12-30",
+          "why": "Security approved taking only what readSkills gave and refusing skills read for another admin scope, with the earlier tools decisions; the text goes no further"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Decided by a specialist that decides alone"
+          "why": "Decided by a specialist that decides alone, and skills follow the same admin scope rule as tool texts"
         },
         "impact": {
           "value": "high",
-          "why": "Decides what a chat client can reach"
+          "why": "Decides what a chat client can read and so ask for"
+        },
+        "leverage": {
+          "value": "low",
+          "why": "Covered by the security specialist, which decides alone; nothing in it that is always the reviewer's is open"
+        }
+      },
+      "specialist": null,
+      "of": "cwyl51hWIBGq9D32",
+      "level": "skip",
+      "route": "reviewer",
+      "step": 1
+    },
+    "McpSurface": {
+      "factors": {
+        "decided": {
+          "value": "partly",
+          "origin": "told",
+          "quote": "1 hour cache fine",
+          "date": "2026-12-30",
+          "why": "Accept on the page matches the pre-skills text; security settled access and caching, the quote the hour. Added beyond: how the skill methods answer"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "What is left is how the skill methods answer, which follows the MCP extension and the requirement, checked by security against its conditions"
+        },
+        "impact": {
+          "value": "low",
+          "why": "Protocol details of the skill answers, changeable while no service serves skills"
+        },
+        "leverage": {
+          "value": "medium",
+          "why": "General architecture is a specialty, but nothing left changes what the owner or a person chooses"
+        }
+      },
+      "specialist": null,
+      "of": "Jfy5Jk1gVCr3ww0L",
+      "level": "skip",
+      "route": "reviewer",
+      "step": 4
+    },
+    "answerMcpRefusal": {
+      "factors": {
+        "decided": {
+          "value": "yes",
+          "origin": "specialist",
+          "date": "2026-12-27",
+          "why": "Security approved the challenge, its size and the empty header; the statuses and codes follow the requirements and the runner"
+        },
+        "uncertainty": {
+          "value": "low",
+          "why": "Decided by a specialist that decides alone, and unchanged by the skills work"
+        },
+        "impact": {
+          "value": "medium",
+          "why": "A wrong refusal could tell a stranger about the service; the form is easy to change"
         },
         "leverage": {
           "value": "low",
@@ -26,21 +108,22 @@
         }
       },
       "specialist": null,
+      "of": "EVkOKpJlfz2R1qo9",
       "level": "skip",
       "route": "reviewer",
-      "step": 1,
-      "of": "uHz7HpQbbwMI-G8b"
+      "step": 1
     },
     "CallerInTenant": {
       "factors": {
         "decided": {
           "value": "yes",
           "origin": "specialist",
+          "date": "2026-12-26",
           "why": "Security approved it; its refusals are as the token check contract gives them"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Decided by a specialist that decides alone"
+          "why": "Decided by a specialist that decides alone, and unchanged since"
         },
         "impact": {
           "value": "high",
@@ -52,21 +135,22 @@
         }
       },
       "specialist": null,
+      "of": "ZYsngWbAWGquI1np",
       "level": "skip",
       "route": "reviewer",
-      "step": 1,
-      "of": "mKbhwgZFhvHhyH2I"
+      "step": 1
     },
     "McpHostDecision": {
       "factors": {
         "decided": {
           "value": "yes",
           "origin": "specialist",
-          "why": "Security approved the three kinds of decision"
+          "date": "2026-12-26",
+          "why": "Security approved the three kinds of decision, and the text says no more"
         },
         "uncertainty": {
           "value": "low",
-          "why": "Decided by a specialist that decides alone"
+          "why": "Decided by a specialist that decides alone, and unchanged since"
         },
         "impact": {
           "value": "high",
@@ -78,60 +162,7 @@
         }
       },
       "specialist": null,
-      "level": "skip",
-      "route": "reviewer",
-      "step": 1,
-      "of": "zLXCGQs7uJUvjnQc"
-    },
-    "McpSurface": {
-      "factors": {
-        "decided": {
-          "value": "partly",
-          "origin": "own",
-          "why": "Requirements give the tools and listing by role; scope-blind listing, revisions, answer and result forms are added"
-        },
-        "uncertainty": {
-          "value": "medium",
-          "why": "Listing tools the sign-in cannot yet use has a real alternative, and open findings touch the revisions and Accept wording"
-        },
-        "impact": {
-          "value": "medium",
-          "why": "A public contract that decides what people see in chat; changeable while the service is young"
-        },
-        "leverage": {
-          "value": "high",
-          "why": "Decides what people see and can do from a chat app"
-        }
-      },
-      "specialist": null,
-      "level": "review",
-      "route": "reviewer",
-      "step": 3,
-      "of": "zqLDTOC2euscwlTj"
-    },
-    "answerMcpRefusal": {
-      "factors": {
-        "decided": {
-          "value": "yes",
-          "origin": "specialist",
-          "date": "2026-12-27",
-          "why": "approved; the 401 names no scope, at most 1 KiB; no other refusal has a challenge or lists tenants; an empty `Authorization` header counts as sent, its value never read"
-        },
-        "uncertainty": {
-          "value": "low",
-          "why": "Only presence is tested, the text says so outright and says what it lets the host do"
-        },
-        "impact": {
-          "value": "low",
-          "why": "The added part changes only whether a refusal names an invalid token; easy to change"
-        },
-        "leverage": {
-          "value": "low",
-          "why": "Covered by the security specialist, which decides alone"
-        }
-      },
-      "specialist": null,
-      "of": "9HRm77Xt8l5vG1jc",
+      "of": "TS1el7zlrUhv-W99",
       "level": "skip",
       "route": "reviewer",
       "step": 1

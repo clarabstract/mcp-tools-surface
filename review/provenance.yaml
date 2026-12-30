@@ -4,14 +4,21 @@ createMcpSurface:
   origin: specialist
   specialist: security
   decision: >-
-    approved; which operations are tools comes from the schema alone, and a service whose own description or tool texts name its admin scope, in any letter case, is refused at the start
+    approved; which operations are tools comes from the schema alone,
+    and a service whose own description or tool texts name its admin
+    scope, in any letter case, is refused at the start. Approved
+    taking only what readSkills gave, and refusing skills read for
+    another admin scope
   why: >-
-    a chat client would read the scope's name there and could ask for it, so never adding it isn't enough
+    a chat client would read the scope's name there and could ask for
+    it, so never adding it isn't enough; what is served is then only
+    what was checked
   checked:
     - spec/api.d.ts
     - spec/conventions/sign-in-and-roles-conditions.md
     - spec/contracts/graphql-command-runner/api.d.ts
-  date: 2026-12-26
+    - spec/conventions/served-skills-conditions.md
+  date: 2026-12-30
 CallerInTenant:
   origin: specialist
   specialist: security
@@ -36,53 +43,66 @@ McpHostDecision:
     - spec/conventions/less-machinery-conditions.md
   date: 2026-12-26
 McpSurface:
+  # That a tool is shown before its permission was given, and the rest
+  # from before there were skills, Clara accepted on the review page
+  # (the accept on McpSurface in review/answers.yaml). The quote is
+  # for how long a chat may keep a skill.
+  origin: told
+  quote: "1 hour cache fine"
+  date: 2026-12-30
+  specialist-review:
+    specialist: security
+    outcome: decided
+    decision: >-
+      the access, tenant, scope and cache parts are worded as security
+      ruled. Every caller with a valid token is offered the same
+      skills, whatever their scopes, roles and tenants; the skill
+      answers are private and kept an hour at most; an address that
+      isn't served gets one fixed answer with no data
+    why: >-
+      that a tool is shown before its permission was given is a
+      product choice, and so is up to an hour before a changed skill
+      reaches a chat
+    checked:
+      - spec/api.d.ts
+      - spec/conventions/served-skills-conditions.md
+    date: 2026-12-29
+readSkills:
+  # Clara, 2026-12-30: "Yes and yes proceed", to skills as npm packages
+  # whose files list names each file. 2026-12-29: "everything else
+  # looks good", to refusing the admin scope's name and a header the
+  # MCP library can't read. The rest of the item goes further.
   origin: own
-  title: Chat shows tools the sign-in isn't allowed to use yet
-  gets: >
-    Someone who let Claude only read can still ask it to add
-    something. The call stops with a request for the write permission,
-    and they can grant it there and then.
-  costs: >
-    Claude may offer to do something and then need another sign-in
-    step first. How each chat app shows that step is up to the app,
-    and one that doesn't support it just shows an error.
-  alternative:
-    text: Tools the sign-in has no permission for are left out of the list.
-    gets: Claude never offers something it then can't do.
-    costs: >
-      Someone who let Claude only read is never told that adding is
-      possible, and has to disconnect and connect again to get it.
+  title: No warning when a skill's author forgets a file
   added: >-
-    a tool is shown whether or not the sign-in has the scope it needs;
-    a request whose header names a tenant is shown that tenant's tools
-    only; a tool a caller's roles don't show can still be run by
-    someone with the admin scope whose role allows it; the order in
-    which a call is refused; the HTTP statuses and codes for what it
-    can't take; the protocol revisions; a failure is handed to the
-    host to log; a client that doesn't accept both answer formats is
-    refused; the server's version is always 1; how scalars look in an
-    input schema; a result is one text block, and which outcomes are
-    marked as errors; the tenant argument lists each group's ID with
-    its name as a label, and gives no label to a name that breaks the
-    token check's rule or looks like an ID; the argument is taken even
-    where a tool doesn't list it; a caller in another tenant than the
-    one named is a failure; the media type of an answer in each
-    revision; subscriptions are refused; no answer may be stored
+    a skill's package with dependencies, code to import, commands or
+    install scripts is refused, development ones too; which file names
+    are taken; nothing warns of a file that SKILL.md mentions and
+    files doesn't name
+  gets: >
+    A chat gets exactly the files the author listed, and a package that
+    brings code of its own is never served or put online.
+  costs: >
+    If you forget to list a file, a chat finds it missing, and only the
+    deploy's list of files shows it before. A skill that needs a build
+    step keeps it in another package.
+  alternative:
+    text: The check reads SKILL.md and warns of files it mentions and files doesn't.
+    gets: Most forgotten files show up before a chat meets them.
+    costs: >
+      It has to guess what in a text is a file, so it also warns of
+      files that aren't the skill's.
   specialist-review:
     specialist: security
     outcome: agrees
     why: >-
-      the access, tenant, scope and cache parts are worded as security
-      ruled, its later rulings on who logs a failure and on the Accept
-      header included
+      a package that holds files and nothing else has nothing npm
+      would act on when it installs it from git, which is also why
+      more is refused than the conditions list
     checked:
       - spec/api.d.ts
-      - spec/conventions/security-conditions.md
-      - spec/conventions/less-machinery-conditions.md
-      - spec/conventions/sign-in-and-roles-conditions.md
-      - spec/conventions/tenancy-conditions.md
-      - spec/contracts/jwt-tenant-auth/api.d.ts
-    date: 2026-12-26
+      - spec/conventions/served-skills-conditions.md
+    date: 2026-12-30
 answerMcpRefusal:
   origin: specialist
   specialist: security

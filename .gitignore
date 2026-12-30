@@ -14,3 +14,4 @@ review/*
 !review/ticks.yaml
 findings/
 !review/verdicts.yaml
+!review/rated-contract.json
