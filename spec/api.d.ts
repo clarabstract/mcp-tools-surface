@@ -37,7 +37,130 @@ export interface McpSurfaceOptions {
    * up. Default: 1048576, which is 1 MiB.
    */
   readonly maxRequestBodySize?: number;
+  /**
+   * The service's skills, as `readSkills` gave them. Default: none,
+   * and a result with no skill in it is the same.
+   */
+  readonly skills?: ServiceSkills;
 }
+
+/**
+ * A service's skills, checked and held in memory with every byte that
+ * will be served. Only `readSkills` makes one, and it never changes.
+ */
+export interface ServiceSkills {
+  /** Each skill's name, in the order they were given. */
+  readonly names: readonly string[];
+}
+
+/** What `readSkills` takes besides the skills. */
+export interface ReadSkillsOptions {
+  /** The name of the service's admin scope, as its schema has it. */
+  readonly adminScope: string;
+}
+
+/**
+ * Reads a service's skills and checks them, all before it resolves.
+ * `packages` has the absolute path of the folder of each skill's
+ * package, as npm installed it or linked in from elsewhere. The host
+ * calls it once, when the service starts, and hands the result to
+ * `createMcpSurface`. It also calls it for a setup, before anything
+ * goes online, on what is about to go there, and then only looks at
+ * whether it rejects. It serves nothing, writes nothing, fetches
+ * nothing and runs nothing in a skill. The files are never read
+ * again.
+ *
+ * Each skill is an npm package, and its files are those that `files`
+ * in its `package.json` names, one by one, and nothing more. What
+ * else is in the package, or npm puts there, is neither checked nor
+ * served, unless `files` names it. No packages is no skills.
+ *
+ * It rejects unless each skill is in order:
+ *
+ * - Its `package.json` can be read, and `files` there is a list of
+ *   the path of each file from the package's folder, with `/` between
+ *   its parts, such as `["SKILL.md", "scripts/find.py"]`. What npm
+ *   takes there besides is refused: a folder, a wildcard, and an
+ *   entry that begins with `!`, `/` or `./`.
+ * - The package holds files and nothing else, so its `package.json`
+ *   has no `bin`, `directories`, `main`, `exports` or `workspaces`,
+ *   no dependencies of any kind, development ones included, and among
+ *   its `scripts` no `preinstall`, `install`, `postinstall`,
+ *   `prepublish`, `prepare`, `prepack` or `build`, for each of which
+ *   npm runs or fetches something when it installs a package from
+ *   git. An empty list of dependencies is taken. Nor is a file
+ *   `binding.gyp` at the top named, which npm would build.
+ * - Each file named is a plain file in the package that can be read,
+ *   spelled there just as it is named, letter case included. A link
+ *   is refused, wherever it leads, as the file or as a folder on the
+ *   way to it. The package's folder itself may be a link.
+ * - Each part of a file's path has only the letters a to z in either
+ *   case, digits, `-`, `_` and `.`, and doesn't begin with a dot.
+ * - No two of its files have the same path but for letter case.
+ * - It has at most 512 files and 16 MiB (16777216 bytes) of them.
+ * - No file name ends in `.zip`, `.tar`, `.gz`, `.tgz`, `.7z`, `.jar`
+ *   or `.whl`, in any letter case.
+ * - Every file is valid UTF-8, but for those under `assets/` at the
+ *   top of the skill, which may hold any bytes.
+ * - `SKILL.md` is among its files, and begins with YAML
+ *   frontmatter that fits the Agent Skills specification: `name`, of
+ *   1 to 64 characters, is lower-case letters a to z, digits and
+ *   single hyphens between them, `description` is text of 1 to 1024
+ *   characters, `compatibility`, if there, is text of 1 to 500, and
+ *   `metadata`, if there, maps text to text. Any other field may be
+ *   there, `allowed-tools` included.
+ * - The frontmatter can be read by the reader in the MCP SDK's
+ *   Skills extension, which takes less than all of YAML. Mostly that
+ *   means no key twice, no anchor, alias or tag, a value in quotes,
+ *   `[]` or `{}` that ends on the line it began, and quotes around a
+ *   value with a colon and a space in it. What that reader makes of a
+ *   value is what counts here and what is served: `yes` and a date
+ *   are text, and `1.0` is a number.
+ * - `name` is the package's own name, without any `@scope/`, and no
+ *   two skills have the same one.
+ * - No file that is valid UTF-8, wherever it is in the skill, holds
+ *   `adminScope`, compared without regard to the case of the letters
+ *   a to z. A chat or a script would read it there and could ask for
+ *   it. A skill can speak of the admin scope without its name.
+ *
+ * **For whoever writes a skill.** Nobody checks these but the author:
+ *
+ * - Every person the service lets in can read all of it. It holds no
+ *   secret, key, token or password, and nothing about any person or
+ *   tenancy group.
+ * - It never tells anyone to hand a credential to anything, or to
+ *   send what a person holds to an address that isn't the service's
+ *   own.
+ * - `SKILL.md` points only to files that are named for serving. Any
+ *   other isn't there for a chat, and this function doesn't say so.
+ * - Its scripts may run on a person's own computer. A script holds no
+ *   credential and asks for none, and never tells a person or their
+ *   chat to paste one. If it calls the service, it signs the person
+ *   in through their own browser, as the service's other scripts do,
+ *   and never asks for the admin scope. It sends what it reads to no
+ *   address but the service's own.
+ * - Only some chat apps load a served skill. So the service's own
+ *   description, which every app gets as the instructions, can't
+ *   count on the skill being there.
+ * - Someone who installed the skill by hand has it twice until they
+ *   remove theirs.
+ *
+ * @throws {TypeError} (by rejecting) `packages` isn't a list of
+ *   absolute paths, or `adminScope` isn't a string or is empty.
+ * @throws {Error} (by rejecting) A skill isn't in order. The message
+ *   names every skill that isn't by its folder, each on a line of its
+ *   own with what is wrong with it and the file it is about. A name
+ *   is written so that it can't break the line, and nothing of a
+ *   file's content is in it but the frontmatter's own words.
+ *
+ * @spec(partly: "framework-runtime:requirements.mcp.skills-served")
+ * Which skills there are, and where each is, is the host's, and
+ * putting them online is the setup's.
+ */
+export declare function readSkills(
+  packages: readonly string[],
+  options: ReadSkillsOptions,
+): Promise<ServiceSkills>;
 
 /**
  * Sets up the MCP endpoint of one service. It works out once, from
@@ -50,7 +173,9 @@ export interface McpSurfaceOptions {
  * @throws {TypeError} One of these holds. The message names every
  *   one that does, each on a line of its own:
  *
- *   - An option isn't as `McpSurfaceOptions` says.
+ *   - An option isn't as `McpSurfaceOptions` says. For `skills` that
+ *     is anything `readSkills` didn't give, or gave for another
+ *     `adminScope` than the service's.
  *   - The arguments of an operation that is a tool can't be written
  *     out in full, such as an input type that contains itself.
  *   - The service's description, or the name, description or input
@@ -111,9 +236,9 @@ export type McpHostDecision =
  * in the older ones that begin with `initialize`. Over this same
  * transport, an `initialize` may ask for 2024-10-07, 2024-11-05,
  * 2025-03-26, 2025-06-18 or 2025-11-25. It takes a batch in none of
- * them, though 2025-03-26 has batches. It offers tools and nothing
- * else. It keeps no session, gives no session ID, and sends nothing
- * but the answer to each request.
+ * them, though 2025-03-26 has batches. It offers tools and, when it
+ * was given any, the service's skills. It keeps no session, gives no
+ * session ID, and sends nothing but the answer to each request.
  *
  * **What comes first.** With a refusal, the answer is the one
  * `answerMcpRefusal` gives, and none of the body is read. With
@@ -311,16 +436,66 @@ export type McpHostDecision =
  * three results, that is a failure under "Failures", and nothing
  * runs.
  *
+ * **The skills.** Those in the option `skills` are offered by MCP's
+ * Skills extension, `io.modelcontextprotocol/skills`, in every
+ * revision spoken here. Every caller is offered the same ones and
+ * gets the same bytes, whatever their roles, scopes and tenants, and
+ * with no tenant chosen too. A request without a valid token gets
+ * the refusal any other gets. What is served was all read by
+ * `readSkills`: no request makes this package read a file, and no
+ * file changes while the service runs.
+ *
+ * | Method | Answer |
+ * | --- | --- |
+ * | `skills/list` | every skill's entry, in order of name, at once |
+ * | `skills/get` | the entry of the skill whose `SKILL.md` it names |
+ * | `resources/read` | one file of a skill |
+ * | `resources/list` | an empty list |
+ * | `resources/templates/list` | an empty list |
+ *
+ * A file's address is `skill://<name>/<path>`, with the skill's name
+ * and the file's path in its folder, and a skill's own address is
+ * that of its `SKILL.md`. An entry has that `uri`, the whole
+ * `frontmatter` as JSON, and in `resources` each of the skill's files
+ * once, in the order of their addresses by character code, with its
+ * `uri`, its `size` in bytes and its `digest`, `sha256:` and
+ * the SHA-256 of its bytes in lower-case hexadecimal. So an app can
+ * tell when a skill changed. A `SKILL.md` deeper in a skill is a file
+ * like any other, not a skill of its own.
+ *
+ * A file that is valid UTF-8 is sent as `text`, any other as a
+ * base64 `blob`, and either way it is the file's exact bytes. Its
+ * `mimeType` is `text/markdown` for a text file whose name ends in
+ * `.md`, `text/plain` for any other text file, and
+ * `application/octet-stream` for the rest. No list has a further
+ * page, and a `cursor` sent with one is ignored.
+ *
+ * An address is compared as it is written. For any that isn't in the
+ * table, `skills/get` and `resources/read` answer the JSON-RPC error
+ * -32602, in every revision, with the same message whatever the
+ * address was and no `data`. The address isn't repeated, since a
+ * client can put any text in it. The same goes for a file's address
+ * given to `skills/get`.
+ *
+ * The capabilities have `resources`, with nothing in it, and the
+ * extension, without `directoryRead`. Without skills neither is
+ * there, and each of the five methods is answered as any method MCP
+ * doesn't know. Neither the tools nor the instructions change with
+ * the skills, so an app without the extension has what it had.
+ *
  * **What may be kept.** The answers that MCP lets a client cache are
- * the tool list and `server/discover`. A tool list depends on the
- * caller and can hold their tenants' IDs and names. So in 2026-07-28
- * both always have the `cacheScope` `private` and a `ttlMs` of 0. The
- * older revisions have neither field, and no `server/discover`. Every
- * answer, in any revision, also has the header
+ * the tool list, `server/discover` and the five about skills. A tool
+ * list depends on the caller and can hold their tenants' IDs and
+ * names. So in 2026-07-28 the first two always have the `cacheScope`
+ * `private` and a `ttlMs` of 0. In the older revisions the tool list
+ * has neither field, and there is no `server/discover`. The five have
+ * `private` too, and a `ttlMs` of 3600000, which is an hour, in every
+ * revision. Every answer, in any revision, also has the header
  * `Cache-Control: no-store`.
  *
- * **The admin scope.** Nothing this package writes names it. A
- * record's own text, or a message a handler wrote, is sent as it is.
+ * **The admin scope.** Nothing this package writes names it, and no
+ * text file of a skill does, as `readSkills` says. A record's own
+ * text or a message a handler wrote is sent as it is.
  *
  * **What this doesn't guard.** Which operations are tools limits what
  * can be reached over MCP, and nothing else. The same token works on
@@ -347,6 +522,8 @@ export type McpHostDecision =
  * @spec(partly: "framework-runtime:requirements.mcp.tool-per-operation")
  * Running the operation, choosing the fields it returns, and saying
  * which roles count are the runner's.
+ * @spec(partly: "framework-runtime:requirements.mcp.skills-served")
+ * Refusing a request without a valid token is the host's.
  * @spec(partly: "framework-runtime:requirements.mcp.login-discovery")
  * Serving the metadata, and accepting tokens issued for it, are the
  * host's.
