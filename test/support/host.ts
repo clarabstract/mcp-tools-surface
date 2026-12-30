@@ -102,7 +102,8 @@ export interface Reply {
 export function rpc(method: string, params: Record<string, unknown> = {}, mode: 'modern' | 'legacy' = 'legacy', id: unknown = 1) {
   if (mode === 'legacy') return { headers: { ...CLIENT_HEADERS } as Record<string, string>, body: { jsonrpc: '2.0', id, method, params } };
   const _meta = { [PROTOCOL_VERSION_META_KEY]: MODERN, [CLIENT_INFO_META_KEY]: { name: 'test', version: '1' }, [CLIENT_CAPABILITIES_META_KEY]: {} };
-  const name = method === 'tools/call' ? { 'mcp-name': String(params['name']) } : {};
+  const named = { 'tools/call': params['name'], 'resources/read': params['uri'] }[method];
+  const name = named === undefined ? {} : { 'mcp-name': String(named) };
   return {
     headers: { ...CLIENT_HEADERS, 'mcp-protocol-version': MODERN, 'mcp-method': method, ...name } as Record<string, string>,
     body: { jsonrpc: '2.0', id, method, params: { ...params, _meta } },

@@ -7,6 +7,7 @@ import { admit, sentToken } from './admission.ts';
 import { UNEXPECTED, failureAnswer, isMetadataUrl, refusalAnswer, rpcError, scopeChallenge, type Answer } from './answers.ts';
 import { inTenant, isAccess, isRefusal, lowerAscii, type Access } from './decision.ts';
 import { idOf, readMessage, refusedByHead } from './request-checks.ts';
+import { SKILLS_CAPABILITIES, serveSkills, skillsMadeFor } from './skills.ts';
 import { TENANT_ARGUMENT, tenantArgument } from './tenant-argument.ts';
 import { chatRolesOf, defineTools, listed, toolError, toolResultOf, type ToolDefinition } from './tools.ts';
 import type { McpHostDecision, McpSurface, McpSurfaceOptions } from './types.ts';
@@ -54,7 +55,9 @@ function isRunner(value: unknown): value is McpSurfaceOptions['runner'] {
  * @throws {TypeError} One of these holds. The message names every
  *   one that does, each on a line of its own:
  *
- *   - An option isn't as `McpSurfaceOptions` says.
+ *   - An option isn't as `McpSurfaceOptions` says. For `skills` that
+ *     is anything `readSkills` didn't give, or gave for another
+ *     `adminScope` than the service's.
  *   - The arguments of an operation that is a tool can't be written
  *     out in full, such as an input type that contains itself.
  *   - The service's description, or the name, description or input
@@ -77,6 +80,8 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   const adminScope = lowerAscii(service.scopes.admin);
   const namesAdminScope = (text: string) => lowerAscii(text).includes(adminScope);
   if (namesAdminScope(service.description ?? '')) problems.push("the service's description names its admin scope, which a chat client would read there");
+  const skills = options.skills === undefined ? undefined : skillsMadeFor(options.skills, service.scopes.admin);
+  if (typeof skills === 'string') problems.push(skills);
   const chatRoles = chatRolesOf(service);
   const tools = defineTools(service, chatRoles, namesAdminScope, problems);
   // Every scope a challenge may name. Nothing else goes into that header.
@@ -86,6 +91,8 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
   }
   if (problems.length) throw notStarted(problems);
 
+  /** The skills to serve. None is the same as an empty list. */
+  const served = typeof skills === 'object' && skills.entries.length > 0 ? skills : undefined;
   const toolsByName = new Map(tools.map((tool) => [tool.operation.name, tool]));
   const ownOrigin = new URL(resourceMetadataUrl).origin;
 
@@ -148,11 +155,12 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
     const server = new Server(
       { name: service.name, version: '1' },
       {
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, ...(served ? SKILLS_CAPABILITIES : {}) },
         ...(service.description ? { instructions: service.description } : {}),
         cacheHints: { 'tools/list': uncached, 'server/discover': uncached },
       },
     );
+    if (served) serveSkills(server, served);
     server.setRequestHandler('tools/list', async () => {
       try {
         return { tools: await toolsFor(access, exchange, req) };
@@ -204,7 +212,8 @@ export function createMcpSurface(options: McpSurfaceOptions): McpSurface {
     return {
       status: response.status,
       headers: { ...(contentType ? { 'content-type': contentType } : {}), 'cache-control': 'no-store' },
-      body: namesAdminScope(text) ? withoutEcho(text) : text,
+      // Only an error is reworded, and reading through a skill's large file for nothing would hold up every other call.
+      body: text.includes('"error":') && namesAdminScope(text) ? withoutEcho(text) : text,
     };
   }
 

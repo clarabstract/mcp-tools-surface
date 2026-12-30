@@ -13,6 +13,9 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Everything<T extends Record<keyof T, true>> = T;
 export type AsTheContractSays = Everything<{
   createMcpSurface: Same<typeof Built.createMcpSurface, typeof Contract.createMcpSurface>;
+  readSkills: Same<typeof Built.readSkills, typeof Contract.readSkills>;
+  ServiceSkills: Same<Built.ServiceSkills, Contract.ServiceSkills>;
+  ReadSkillsOptions: Same<Built.ReadSkillsOptions, Contract.ReadSkillsOptions>;
   answerMcpRefusal: Same<typeof Built.answerMcpRefusal, typeof Contract.answerMcpRefusal>;
   McpSurface: Same<Built.McpSurface, Contract.McpSurface>;
   McpSurfaceOptions: Same<Built.McpSurfaceOptions, Contract.McpSurfaceOptions>;
@@ -37,8 +40,8 @@ function problemsOf(options: Record<string, unknown>): string[] {
 const runnerWith = (from: string, to: string) => ({ runner: fakeRunner(undefined, shelfWith(from, to)) });
 
 describe('the package', () => {
-  it('exports the two functions of its contract and nothing else', () => {
-    assert.deepEqual(Object.keys(exported).sort(), ['answerMcpRefusal', 'createMcpSurface']);
+  it('exports the three functions of its contract and nothing else', () => {
+    assert.deepEqual(Object.keys(exported).sort(), ['answerMcpRefusal', 'createMcpSurface', 'readSkills']);
   });
 
   it('gives a surface with `handle` alone', () => {

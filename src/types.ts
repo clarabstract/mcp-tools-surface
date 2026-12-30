@@ -35,6 +35,26 @@ export interface McpSurfaceOptions {
    * up. Default: 1048576, which is 1 MiB.
    */
   readonly maxRequestBodySize?: number;
+  /**
+   * The service's skills, as `readSkills` gave them. Default: none,
+   * and a result with no skill in it is the same.
+   */
+  readonly skills?: ServiceSkills;
+}
+
+/**
+ * A service's skills, checked and held in memory with every byte that
+ * will be served. Only `readSkills` makes one, and it never changes.
+ */
+export interface ServiceSkills {
+  /** Each skill's name, in the order they were given. */
+  readonly names: readonly string[];
+}
+
+/** What `readSkills` takes besides the skills. */
+export interface ReadSkillsOptions {
+  /** The name of the service's admin scope, as its schema has it. */
+  readonly adminScope: string;
 }
 
 /**
@@ -77,9 +97,9 @@ export type McpHostDecision =
  * in the older ones that begin with `initialize`. Over this same
  * transport, an `initialize` may ask for 2024-10-07, 2024-11-05,
  * 2025-03-26, 2025-06-18 or 2025-11-25. It takes a batch in none of
- * them, though 2025-03-26 has batches. It offers tools and nothing
- * else. It keeps no session, gives no session ID, and sends nothing
- * but the answer to each request.
+ * them, though 2025-03-26 has batches. It offers tools and, when it
+ * was given any, the service's skills. It keeps no session, gives no
+ * session ID, and sends nothing but the answer to each request.
  *
  * **What comes first.** With a refusal, the answer is the one
  * `answerMcpRefusal` gives, and none of the body is read. With
@@ -277,16 +297,66 @@ export type McpHostDecision =
  * three results, that is a failure under "Failures", and nothing
  * runs.
  *
+ * **The skills.** Those in the option `skills` are offered by MCP's
+ * Skills extension, `io.modelcontextprotocol/skills`, in every
+ * revision spoken here. Every caller is offered the same ones and
+ * gets the same bytes, whatever their roles, scopes and tenants, and
+ * with no tenant chosen too. A request without a valid token gets
+ * the refusal any other gets. What is served was all read by
+ * `readSkills`: no request makes this package read a file, and no
+ * file changes while the service runs.
+ *
+ * | Method | Answer |
+ * | --- | --- |
+ * | `skills/list` | every skill's entry, in order of name, at once |
+ * | `skills/get` | the entry of the skill whose `SKILL.md` it names |
+ * | `resources/read` | one file of a skill |
+ * | `resources/list` | an empty list |
+ * | `resources/templates/list` | an empty list |
+ *
+ * A file's address is `skill://<name>/<path>`, with the skill's name
+ * and the file's path in its folder, and a skill's own address is
+ * that of its `SKILL.md`. An entry has that `uri`, the whole
+ * `frontmatter` as JSON, and in `resources` each of the skill's files
+ * once, in the order of their addresses by character code, with its
+ * `uri`, its `size` in bytes and its `digest`, `sha256:` and
+ * the SHA-256 of its bytes in lower-case hexadecimal. So an app can
+ * tell when a skill changed. A `SKILL.md` deeper in a skill is a file
+ * like any other, not a skill of its own.
+ *
+ * A file that is valid UTF-8 is sent as `text`, any other as a
+ * base64 `blob`, and either way it is the file's exact bytes. Its
+ * `mimeType` is `text/markdown` for a text file whose name ends in
+ * `.md`, `text/plain` for any other text file, and
+ * `application/octet-stream` for the rest. No list has a further
+ * page, and a `cursor` sent with one is ignored.
+ *
+ * An address is compared as it is written. For any that isn't in the
+ * table, `skills/get` and `resources/read` answer the JSON-RPC error
+ * -32602, in every revision, with the same message whatever the
+ * address was and no `data`. The address isn't repeated, since a
+ * client can put any text in it. The same goes for a file's address
+ * given to `skills/get`.
+ *
+ * The capabilities have `resources`, with nothing in it, and the
+ * extension, without `directoryRead`. Without skills neither is
+ * there, and each of the five methods is answered as any method MCP
+ * doesn't know. Neither the tools nor the instructions change with
+ * the skills, so an app without the extension has what it had.
+ *
  * **What may be kept.** The answers that MCP lets a client cache are
- * the tool list and `server/discover`. A tool list depends on the
- * caller and can hold their tenants' IDs and names. So in 2026-07-28
- * both always have the `cacheScope` `private` and a `ttlMs` of 0. The
- * older revisions have neither field, and no `server/discover`. Every
- * answer, in any revision, also has the header
+ * the tool list, `server/discover` and the five about skills. A tool
+ * list depends on the caller and can hold their tenants' IDs and
+ * names. So in 2026-07-28 the first two always have the `cacheScope`
+ * `private` and a `ttlMs` of 0. In the older revisions the tool list
+ * has neither field, and there is no `server/discover`. The five have
+ * `private` too, and a `ttlMs` of 3600000, which is an hour, in every
+ * revision. Every answer, in any revision, also has the header
  * `Cache-Control: no-store`.
  *
- * **The admin scope.** Nothing this package writes names it. A
- * record's own text, or a message a handler wrote, is sent as it is.
+ * **The admin scope.** Nothing this package writes names it, and no
+ * text file of a skill does, as `readSkills` says. A record's own
+ * text or a message a handler wrote is sent as it is.
  *
  * **What this doesn't guard.** Which operations are tools limits what
  * can be reached over MCP, and nothing else. The same token works on

@@ -1,6 +1,6 @@
 {
   "name": "mcp-tools-surface",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "The MCP endpoint of a service: each operation of its GraphQL schema that a chat role may call as one MCP tool, over stateless Streamable HTTP, for a host that has checked the token",
   "license": "MIT",

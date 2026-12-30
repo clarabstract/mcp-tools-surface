@@ -18,7 +18,8 @@ through [graphql-command-runner](../graphql-command-runner)'s `execute`;
 nothing calls a resolver. It checks no token and never sees one: the host does
 that with [jwt-tenant-auth](../jwt-tenant-auth) and hands over what it found.
 The input schemas come from
-[graphql-input-json-schema](../graphql-input-json-schema).
+[graphql-input-json-schema](../graphql-input-json-schema). It can also hand
+out Agent Skills, through MCP's Skills extension.
 
 The full contract is in [spec/api.d.ts](spec/api.d.ts). What follows is what
 you need to mount it.
@@ -95,6 +96,34 @@ server.on('checkContinue', route); // or Node answers `Expect: 100-continue` its
 - **Serve the protected-resource metadata** at `resourceMetadataUrl`. The
   origin of that address is also the only `Origin` served.
 - **Set how long a body may take** (the server's `requestTimeout`).
+
+## Skills
+
+```ts
+const skills = await readSkills(['/app/node_modules/shelf-help'], { adminScope: 'shelf:admin' });
+const mcp = createMcpSurface({ runner, ...settings, skills });
+```
+
+A skill is an npm package. Its `package.json` names the skill, and in `files` each
+file to serve:
+
+```json
+{ "name": "shelf-help", "version": "1.0.0", "files": ["SKILL.md", "scripts/find.py"] }
+```
+
+`readSkills` reads each of those files once, checks it and keeps it in memory.
+Nothing else in the package is served, its `package.json` and README included. It
+rejects with every skill that isn't in order: a folder or a wildcard in `files`, a
+file that isn't there, a link, an odd file name, an archive, text that isn't
+UTF-8, over 512 files or 16 MiB, frontmatter that doesn't fit, or a text that
+names the service's admin scope. The package holds files and nothing else, so
+dependencies, `main`, `exports` and `bin`, and scripts that npm would run on
+installing it are refused too. `createMcpSurface` takes only what `readSkills`
+gave.
+
+Every caller with a valid token can read all of every skill, so a skill holds
+no secret and nothing about a person. A chat app may keep a skill for an hour.
+The contract's `readSkills` lists what else the author has to see to.
 
 ## What it does
 
